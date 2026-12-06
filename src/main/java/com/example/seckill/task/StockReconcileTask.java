@@ -60,6 +60,7 @@ public class StockReconcileTask {
 
     /** Redis 库存 key 前缀，必须和 STOCK_LUA_ACK / StockPreheatRunner 里保持一致 */
     private static final String STOCK_KEY_PREFIX = "seckill:stock:";
+    private static final String USER_KEY_PREFIX = "seckill:user:";
 
     private final SeckillGoodsMapper goodsMapper;
     private final SeckillOrderMapper orderMapper;
@@ -104,7 +105,9 @@ public class StockReconcileTask {
                 log.error("【对账】商品 {} 校验异常", goods.getId(), e);
             }
         }
+
     }
+
 
     /**
      * 校验单个商品，不平则告警。
@@ -170,10 +173,23 @@ public class StockReconcileTask {
             log.warn("【对账】商品 {} 校验C不平（两边不一致）：redisStock({}) != stock({})",
                     goodsId, redisStock, stock);
         }
+        // D：标记名单 vs 订单名单 —— 人数必须一致（含 status=2，业务决策「抢了就是抢了」）
+        Long redisUsers = stringRedisTemplate.opsForHash().size(USER_KEY_PREFIX + goodsId);
+        int dbUsers = orderMapper.countAllUsersByGoods(goodsId);
+        if (redisUsers != dbUsers) {
+            allBalanced = false;
+            if (redisUsers > dbUsers) {
+                log.warn("【对账】商品 {} 校验D不平（标记残留，少卖风险）：HLEN({}) > 订单人数({})",
+                        goodsId, redisUsers, dbUsers);
+            } else {
+                log.warn("【对账】商品 {} 校验D不平（标记丢失，防线失效）：HLEN({}) < 订单人数({})",
+                        goodsId, redisUsers, dbUsers);
+            }
+        }
 
         if (allBalanced) {
-            log.info("【对账】商品 {} 通过：stock={} redis={} occupied={} initial={}",
-                    goodsId, stock, redisStock, occupied, initialStock);
+            log.info("【对账】商品 {} 通过：stock={} redis={} occupied={} initial={} redisUsers={} dbUsers={}",
+                    goodsId, stock, redisStock, occupied, initialStock, redisUsers, dbUsers);
         }
     }
 }

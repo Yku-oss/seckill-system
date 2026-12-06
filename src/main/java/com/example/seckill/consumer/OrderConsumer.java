@@ -6,11 +6,13 @@ import com.example.seckill.mapper.SeckillGoodsMapper;
 import com.example.seckill.service.SeckillService;
 import com.example.seckill.mapper.SeckillOrderMapper;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 import lombok.extern.slf4j.Slf4j;
+import java.util.concurrent.TimeUnit;
+
 
 /**
  * 秒杀订单消费者 —— MQ 削峰的核心
@@ -25,16 +27,18 @@ public class OrderConsumer {
     private final SeckillOrderMapper orderMapper;
     private final SeckillGoodsMapper goodsMapper;
     private final SeckillService seckillService;
+    private final StringRedisTemplate redisTemplate;
 
     @Value("${seckill.mq.fail-test:false}")
     private boolean failTest;
 
 
     public OrderConsumer(SeckillOrderMapper orderMapper, SeckillGoodsMapper goodsMapper,
-                         SeckillService seckillService) {
+                         SeckillService seckillService, StringRedisTemplate redisTemplate) {
         this.orderMapper = orderMapper;
         this.goodsMapper = goodsMapper;
         this.seckillService = seckillService;
+        this.redisTemplate = redisTemplate;
     }
 
     @RabbitListener(queues = RabbitMQConfig.SECKILL_ORDER_QUEUE)
@@ -83,9 +87,15 @@ public class OrderConsumer {
                 // 撞 uk_user_goods：这一单没落成，但下单时库存已经在 DB 和 Redis 各扣了一次 -> 两边都要还
                 // 只补 DB  -> Redis 永远少一件，商品挂着「已售罄」卖不出去（少卖）
                 // 只补 Redis -> DB 少一件，账面对不上（多卖）
-                log.warn("用户重复购买，回补库存（DB + Redis）：goodsId={}, orderNo={}", goodsId, orderNo);
-                goodsMapper.addStock(goodsId);
-                seckillService.addStockToRedis(goodsId);
+                Boolean ok = redisTemplate.opsForValue()
+                .setIfAbsent("seckill:refund:" + orderNo, "1", 1, TimeUnit.DAYS);
+                if(ok){
+                    log.warn("用户重复购买，回补库存（DB + Redis）：goodsId={}, orderNo={}", goodsId, orderNo);
+                    goodsMapper.addStock(goodsId);
+                    seckillService.addStockToRedis(goodsId);
+                }else {
+                    log.info("补偿已执行过（幂等跳过）：orderNo={}", orderNo);
+                }
             } else {
                 // 撞 uk_order_no：同一条消息重复投递，这单的库存早就正确扣过了、不会重复扣 -> 什么都不做
                 log.info("订单已存在，幂等跳过：orderNo={}", orderNo);
