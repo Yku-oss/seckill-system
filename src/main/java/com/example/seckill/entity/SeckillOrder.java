@@ -27,4 +27,17 @@ public class SeckillOrder {
     private LocalDateTime payTime;
 
     private LocalDateTime closeTime;
+
+    /**
+     * 商品名 —— 不是 seckill_order 表里的列，由查询时 LEFT JOIN seckill_goods 带出来。
+     * MyBatis 会把 goods_name 映射到这个字段（已开启 map-underscore-to-camel-case）。
+     */
+    private String goodsName;
+
+    /**
+     * 待支付订单剩余秒数 —— 不是表里的列。
+     * 由 SQL 用 NOW() 和 create_time 现算（两者同源，不受时区配置影响）。
+     * 只有 status=0（待支付）的订单才有值，其它状态为 null。
+     */
+    private Long remainSeconds;
 }

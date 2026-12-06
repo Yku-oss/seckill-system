@@ -13,6 +13,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import jakarta.annotation.PostConstruct;
 
 import com.example.seckill.common.Result;
 import com.example.seckill.common.SeckillResult;
@@ -52,6 +53,12 @@ public class SeckillService {
     @Value("${seckill.limit.rate:5}")
     private long limitRate;
 
+    @PostConstruct
+    public void showMapperProxy() {
+        System.out.println(">>> Mapper 真实类型: " + orderMapper.getClass().getName());
+        System.out.println(">>> 实现了接口: " + java.util.Arrays.toString(orderMapper.getClass().getInterfaces()));
+    }
+
     //构造器，也就是将所引入的类或接口进行实例化
         public SeckillService(SeckillGoodsMapper goodsMapper, SeckillOrderMapper orderMapper,
                       StringRedisTemplate stringRedisTemplate, RabbitTemplate rabbitTemplate) {
@@ -60,13 +67,22 @@ public class SeckillService {
     this.stringRedisTemplate = stringRedisTemplate;
     this.rabbitTemplate = rabbitTemplate;// ← 新加这行
 }
-    // ===== Redis 原子闸门：查标记 → 查库存 → 扣减 + 写标记，四步同一个脚本 =====
-//    KEYS[1]	库存 key
-//    KEYS[2]	用户标记
-//    ARGV[1]	userId
-//    ARGV[2]	orderNo
+    // ===== Redis 原子闸门：查时间窗 → 查标记 → 查库存 → 扣减 + 写标记，五步同一个脚本 =====
+//    KEYS[1] = "seckill:stock:{goodsId}"   库存 key
+//    KEYS[2] = "seckill:user:{goodsId}"    用户标记 Hash
+//    KEYS[3] = "seckill:time"              时间表 Hash（field = {goodsId}:start / :end，value = Unix 秒）
+//    ARGV[1] = userId
+//    ARGV[2] = orderNo
+//    ARGV[3] = goodsId
+//    返回：1 成功 / 0 售罄 / -1 商品不存在（或没预热） / -2 已抢过 / -3 未开始 / -4 已结束 / -5 时间信息缺失
 
 private static final String STOCK_LUA_ACK =
+     "local now = tonumber(redis.call('TIME')[1]) " +
+     "local startT = tonumber(redis.call('HGET', KEYS[3], ARGV[3] .. ':start')) " +  // tonumber 必须有：HGET 返回的是字符串，不转数字没法比大小
+     "local endT   = tonumber(redis.call('HGET', KEYS[3], ARGV[3] .. ':end')) " +
+     "if startT == nil or endT == nil then return -5 end " +
+      "if now < startT then return -3 end " +
+      "if now > endT then return -4 end " +
      "local exist = redis.call('HEXISTS', KEYS[2], ARGV[1]) " +
      "if(exist == 1) then return -2 end " +
      "local stock = tonumber(redis.call('GET',KEYS[1])) " +
@@ -74,6 +90,9 @@ private static final String STOCK_LUA_ACK =
      "if(stock < 1) then return 0 end " +
      "redis.call('DECRBY',KEYS[1],1) " +
       "redis.call('HSET',KEYS[2],ARGV[1],ARGV[2]) " +
+      // 补 TTL：只在「永久 key」（TTL==-1）时设一次，之后 TTL>=0 不再重置；
+      // 过期时间锚定在第一个抢到的人身上，往后推「距离活动结束 + 1 天缓冲」（缓冲给支付/取消留时间）
+      "if redis.call('TTL', KEYS[2]) == -1 then redis.call('EXPIRE', KEYS[2], endT - now + 86400) end " +
       "return 1";
     // ④ 库存回补 Lua 脚本（取消/超时订单时用）
     // 逻辑：key 存在 → 库存 +1；key 不存在 → 什么都不做（返回 -1）
@@ -224,17 +243,23 @@ public Result<?> doSeckillByRedis(Long userId, Long goodsId) {
     String orderNo = UUID.randomUUID().toString().replace("-", "");
 
     long t1 = System.currentTimeMillis();
-    // ===== ③ Redis 原子闸门：查标记 → 查库存 → 扣减 + 写标记，四步同一个脚本 =====
+    // ===== ③ Redis 原子闸门：查时间窗 → 查标记 → 查库存 → 扣减 + 写标记，五步同一个脚本 =====
     //   主链路唯一的 Redis 闸门（早期无标记的 STOCK_LUA 已移除）
     Long result = stringRedisTemplate.execute(
             new DefaultRedisScript<>(STOCK_LUA_ACK, Long.class),
-            List.of("seckill:stock:" + goodsId, "seckill:user:" + goodsId),  // KEYS[1]=库存 KEYS[2]=标记
-            userId.toString(), orderNo);                                     // ARGV[1]=userId ARGV[2]=orderNo
+            List.of("seckill:stock:" + goodsId, "seckill:user:" + goodsId, "seckill:time"),  // KEYS[1]=库存 KEYS[2]=标记 KEYS[3]=时间表
+            userId.toString(), orderNo, goodsId.toString());                                 // ARGV[1]=userId ARGV[2]=orderNo ARGV[3]=goodsId（必须 toString：脚本参数只吃字符串）
     long t2 = System.currentTimeMillis();
 
     if (result == null) return Result.error(500, "系统繁忙");
+    if (result == -3) return Result.error(400, "活动未开始，敬请期待");
+    if (result == -4) return Result.error(400, "活动已结束");
     if (result == -2) return Result.error(400, "每人限购一件");
     if (result == -1) return Result.error(400, "商品不存在");
+    if (result == -5) {
+        log.error("时间窗数据缺失：goodsId={}，seckill:time 里缺少 {}:start 或 {}:end", goodsId, goodsId, goodsId);
+        return Result.error(500,"系统繁忙");
+    }
     if (result == 0)  return Result.error(400, "已售罄");
 
     // ===== ④ DB 兜底，从数据库中扣除 =====
@@ -311,7 +336,9 @@ public Result<?> doSeckillByRedis(Long userId, Long goodsId) {
     public Result<?> payOrder(String orderNo) {
         int lows = orderMapper.makePaid(orderNo);
         if(lows == 0){
-            return Result.error(400,"订单不存在");
+            // 影响 0 行有两种可能：订单号不存在，或者它已经不是「待支付」了（已支付/已取消）。
+            // 文案不能只写"订单不存在" —— 用户刚付完再点一次，会以为自己这单凭空消失了。
+            return Result.error(400,"订单不存在或状态已变更，请刷新后重试");
         }
         return Result.success("下单成功");
     }
@@ -376,6 +403,27 @@ public Result<?> doSeckillByRedis(Long userId, Long goodsId) {
             return Result.error(404,"商品不存在");
         }
         return Result.success(goods);
+    }
+
+    /**
+     * 我的订单列表（订单页用）
+     *
+     * 待支付订单的 remainSeconds 由 SQL 算好（见 SeckillOrderMapper.selectByUserId），
+     * 这里只负责把超时时长传下去。
+     *
+     * 为什么不让 Java 算：
+     *   MySQL 容器的时区（UTC）和 JVM（东八区）不一致时，
+     *   create_time 与 LocalDateTime.now() 直接相减会差整整 8 小时。
+     *   让 NOW() 和 create_time 都出自 MySQL，差值就与时区无关。
+     *
+     * 注意：这里给的是「算给人看」的剩余秒数，不是「判定过期」。
+     *   真正取消订单的是延迟队列（TTL + 死信），前端倒计时归零只代表该刷新页面了，
+     *   不代表订单已经取消 —— 所以前端归零后要重新拉接口，看后端状态。
+     */
+    public Result<?> queryMyOrders(Long userId) {
+        long timeoutSeconds = OrderTimeoutMQConfig.ORDER_TIMEOUT_MS / 1000;
+        List<SeckillOrder> orders = orderMapper.selectByUserId(userId, timeoutSeconds);
+        return Result.success(orders);
     }
 
 }

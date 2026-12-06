@@ -45,8 +45,20 @@ public class SeckillController {
     public Result<?> queryOrder(@RequestParam String orderNo){
         return seckillService.queryOrderByNo(orderNo);
     }
+
+    // 我的订单列表：订单页用，按 userId 查全部订单（含商品名、待支付剩余秒数）
+    @GetMapping("/orders")
+    public Result<?> myOrders(@RequestParam Long userId){
+        return seckillService.queryMyOrders(userId);
+    }
     @GetMapping("/goods/{id}")                      // 填路径（带 {id}）
     public Result<?> getGoodsById(@PathVariable("id") Long id) {   // 填注解
         return seckillService.selectGoodsById(id);   // 调 Service
     }
+    @PostMapping("/cancel")
+    public Result<?> cancelSeckill(@RequestParam String orderNo) {
+        return seckillService.cancelOrder(orderNo);
+    }
+
+
 }
