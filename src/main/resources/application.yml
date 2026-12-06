@@ -49,16 +49,7 @@ spring:
       retry:
         enabled: true
         multiplier: 2
-  ai:
-    openai:
-      base-url: https://api.deepseek.com
-      # 密钥走环境变量，禁止写明文：本文件被 git 跟踪且仓库是 Public
-      api-key: ${DEEPSEEK_API_KEY}
-      chat:
-        # 不写这一行，默认拼成 /v1/chat/completions，DeepSeek 走的是 /chat/completions
-        completions-path: /chat/completions
-        options:
-          model: deepseek-flash   # 便宜够用；要强推理改成 deepseek-v4-pro
+
 
 mybatis:
   configuration:

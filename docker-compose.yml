@@ -7,10 +7,13 @@ services:
     environment:
       - MYSQL_ROOT_PASSWORD=123456
       - MYSQL_DATABASE=seckill
+      # 时区必须和线上一致（CST / 东八区）。
+      # 否则 create_time 在本地存 UTC、线上存东八区，同一份代码在两边表现不同。
+      - TZ=Asia/Shanghai
     volumes:
       - mysql-data:/var/lib/mysql
       - ./sql:/docker-entrypoint-initdb.d   # 首次启动自动执行 sql 目录下的脚本
-    healthcheck:
+    healthcheck:  # 健康检查，作用是：容器启动后，自动执行 test 命令，如果失败则重启容器
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-p123456"]
       interval: 10s
       timeout: 5s
