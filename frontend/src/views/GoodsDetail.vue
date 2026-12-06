@@ -1,29 +1,76 @@
 <script setup>
 // 商品详情页：看信息 → 抢购 → 成功弹单号 / 失败弹提示
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { getGoodsById, doSeckill } from '../api.js'
 import { showToast } from '../toast'
+import { getUserId } from '../user'
+import { goodsImage } from '../goodsImage'
 
 const route = useRoute()
 const id = route.params.id
-
-// 用户身份：首次进站随机发一个存在本地，刷新后还是同一个人。
-// 真实项目这里是登录态，这里用 localStorage 模拟，好让「每人限购一件」能验证出来。
-function getUserId() {
-  let uid = localStorage.getItem('fs_uid')
-  if (!uid) {
-    uid = String(Math.floor(100000 + Math.random() * 900000))
-    localStorage.setItem('fs_uid', uid)
-  }
-  return Number(uid)
-}
 
 const userId = ref(getUserId())
 const buying = ref(false)
 const orderResult = ref(null)
 const loading = ref(false)
 const goods = ref(null)
+
+// ---------- 秒杀倒计时 ----------
+const now = ref(Date.now())
+let timer = null
+
+onMounted(() => {
+  getGoodsDetail()
+  timer = setInterval(() => { now.value = Date.now() }, 1000)
+})
+
+onUnmounted(() => {
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
+})
+
+// 把后端给的 startTime / endTime 字符串转成时间戳；拿不到就 0，避免乱比较
+const startTs = computed(() => goods.value ? Date.parse(goods.value.startTime) || 0 : 0)
+const endTs   = computed(() => goods.value ? Date.parse(goods.value.endTime)   || 0 : 0)
+
+// 阶段：'waiting'（未开始）/ 'ongoing'（进行中）/ 'ended'（已结束）
+// 时间拿不到时返回 'ongoing' 放行 —— 前端解析失败不该把用户永久挡在门外，
+// 后端 Lua 里的时间窗才是最终裁决者，最坏情况只是点了收到一句提示。
+const phase = computed(() => {
+  if (!goods.value) return 'waiting'                    // 还没加载完，页面显示 loading，无所谓
+  if (!startTs.value || !endTs.value) return 'ongoing'  // 时间解析失败 → 放行，交给后端判
+  if (now.value < startTs.value)      return 'waiting'
+  if (now.value >= endTs.value)       return 'ended'
+  return 'ongoing'
+})
+
+// 当前阶段距离「下一个关键时间点」的剩余毫秒
+const remain = computed(() => {
+  if (phase.value === 'waiting') return Math.max(0, startTs.value - now.value)
+  if (phase.value === 'ongoing') return Math.max(0, endTs.value - now.value)
+  return 0
+})
+
+// 秒 → HH:MM:SS
+const countdownText = computed(() => {
+  const total = Math.floor(remain.value / 1000)
+  const d = Math.floor(total / 86400)            // 整天的部分（86400 = 24×3600）
+  const h = Math.floor((total % 86400) / 3600)   // 小时只留「天以内」的余数
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  const hms = [h, m, s].map(n => String(n).padStart(2, '0')).join(':')
+  return d > 0 ? `${d}天 ${hms}` : hms           // 有天就带上，没有就纯时分秒
+})
+
+// 给模板看的阶段标题
+const phaseLabel = computed(() => {
+  if (phase.value === 'waiting') return '距活动开始'
+  if (phase.value === 'ongoing') return '距活动结束'
+  return '活动已结束'
+})
 
 async function getGoodsDetail() {
   loading.value = true
@@ -40,6 +87,12 @@ async function getGoodsDetail() {
 async function handleBuy() {
   // 双保险：按钮虽然 disabled 了，但连点两下仍可能触发两次事件
   if (buying.value) return
+
+  // 时间窗兜底：按钮虽然 disabled 了，但 devtools 里能手动去掉，这里再挡一次
+  if (phase.value !== 'ongoing') {
+    showToast(phase.value === 'waiting' ? '活动还未开始' : '活动已结束', 'error')
+    return
+  }
 
   if (!goods.value || goods.value.stock <= 0) {
     showToast('该商品已售罄', 'error')
@@ -68,7 +121,6 @@ async function handleBuy() {
   }
 }
 
-onMounted(getGoodsDetail)
 </script>
 
 <template>
@@ -80,13 +132,30 @@ onMounted(getGoodsDetail)
     <div v-if="loading" class="empty">正在加载中…</div>
 
     <div v-else-if="goods" class="detail">
-      <div class="detail-head">
-        <div class="eyebrow">LIMITED / <span class="mono">NO.{{ String(goods.id).padStart(3, '0') }}</span></div>
-        <h1>{{ goods.goodsName }}</h1>
-        <p class="sub">每人限购一件 · 库存实时同步</p>
+      <div
+        class="detail-top"
+        v-motion
+        :initial="{ opacity: 0, y: 24 }"
+        :enter="{ opacity: 1, y: 0, transition: { duration: 600 } }"
+      >
+        <!-- 商品主图 -->
+        <div v-if="goodsImage(goods.id)" class="detail-media">
+          <img :src="goodsImage(goods.id)" :alt="goods.goodsName" />
+        </div>
+
+        <div class="detail-head">
+          <div class="eyebrow">LIMITED / <span class="mono">NO.{{ String(goods.id).padStart(3, '0') }}</span></div>
+          <h1>{{ goods.goodsName }}</h1>
+          <p class="sub">每人限购一件 · 库存实时同步</p>
+        </div>
       </div>
 
-      <section class="card">
+      <section
+        class="card"
+        v-motion
+        :initial="{ opacity: 0, y: 22 }"
+        :enter="{ opacity: 1, y: 0, transition: { duration: 550, delay: 160 } }"
+      >
         <div class="card-title"><span class="card-index mono">INFO</span><h2>商品信息</h2></div>
 
         <div class="kv">
@@ -97,14 +166,26 @@ onMounted(getGoodsDetail)
           <div class="kv-row"><span>开始时间</span><b class="mono">{{ goods.startTime }}</b></div>
           <div class="kv-row"><span>结束时间</span><b class="mono">{{ goods.endTime }}</b></div>
           <div class="kv-row"><span>当前用户</span><b class="mono">#{{ userId }}</b></div>
+          <div class="kv-row">
+            <span>{{ phaseLabel }}</span>
+            <b :class="['mono', 'countdown', phase]">
+              {{ phase === 'ended' ? '—' : countdownText }}
+            </b>
+          </div>
         </div>
 
         <button
           class="btn btn-primary btn-buy"
-          :disabled="buying || goods.stock <= 0"
+          :disabled="buying || goods.stock <= 0 || phase !== 'ongoing'"
           @click="handleBuy"
         >
-          {{ buying ? '抢购中…' : goods.stock <= 0 ? '已售罄' : '⚡ 立即抢购' }}
+          {{ buying
+            ? '抢购中…'
+            : phase === 'ended'
+              ? '活动已结束'
+              : phase === 'waiting'
+                ? '活动未开始'
+                : goods.stock <= 0 ? '已售罄' : '⚡ 立即抢购' }}
         </button>
       </section>
     </div>
@@ -144,26 +225,43 @@ onMounted(getGoodsDetail)
 .back-arrow { transition: transform .25s var(--ease); }
 .back:hover .back-arrow { transform: translateX(-4px); }
 
+/* 详情页顶部：左图右信息。图接近正方形，不裁主体 */
+.detail-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 42px;
+  align-items: center;
+  padding-bottom: 30px;
+  margin-bottom: 26px;
+  border-bottom: 1px solid var(--line);
+}
+
+.detail-media {
+  aspect-ratio: 11 / 10;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: rgba(255, 255, 255, .03);
+}
+
+.detail-media img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+}
+
 .detail-head {
   position: relative;
-  padding: 0 2px 32px;
-  border-bottom: 1px solid var(--line);
-  margin-bottom: 26px;
+  /* 分隔线移到 .detail-top 上，这里不再重复画 */
+  padding: 0;
+  margin-bottom: 0;
+  border-bottom: none;
   overflow: hidden;
 }
 
-.detail-head::before {
-  content: "";
-  position: absolute;
-  top: -170px;
-  right: -120px;
-  width: 400px;
-  height: 400px;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(230, 184, 119, .1), transparent 62%);
-  pointer-events: none;
-}
-
+/* 原来的径向光晕是给整宽标题做装饰的，挪到半宽右栏后会被 overflow 裁成方块，直接去掉 */
 .detail-head h1 {
   position: relative;
   margin: 22px 0 12px;
@@ -205,6 +303,16 @@ onMounted(getGoodsDetail)
 
 .kv-row b { font-weight: 600; font-size: 13px; color: var(--text); }
 
+.countdown {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: .06em;
+  font-variant-numeric: tabular-nums;
+}
+.countdown.waiting { color: var(--brand, #e6b877); }   /* 未开始：暖金 */
+.countdown.ongoing { color: var(--ok, #4ecf8a); }       /* 进行中：绿色 */
+.countdown.ended   { color: var(--text-3); }            /* 已结束：灰 */
+
 .btn-buy {
   display: block;
   width: 100%;
@@ -212,6 +320,19 @@ onMounted(getGoodsDetail)
   height: 48px;
   font-size: 14px;
   letter-spacing: .04em;
+}
+
+/* 禁用态：抽掉金色 + 压暗，让「活动未开始/已结束/已售罄」一眼看出点不了 */
+.btn-buy:disabled {
+  opacity: .4;
+  filter: grayscale(.7);
+  cursor: not-allowed;
+  transform: none;
+}
+
+.btn-buy:disabled:hover {
+  transform: none;
+  box-shadow: none;
 }
 
 .empty { color: var(--text-3); text-align: center; padding: 56px 0; font-size: 13px; }
@@ -278,5 +399,8 @@ onMounted(getGoodsDetail)
 @media (max-width: 720px) {
   .page { padding: 40px 20px 72px; }
   .kv { padding: 4px 16px; }
+  /* 手机上两栏挤不下，图在上、标题在下 */
+  .detail-top { grid-template-columns: 1fr; gap: 24px; }
+  .detail-head h1 { margin-top: 0; }
 }
 </style>

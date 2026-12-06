@@ -1,11 +1,31 @@
 <script setup>
 // 商品广场：用户在这里看有哪些限量商品，点进详情去抢
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 import { getGoods } from '../api'
 import { showToast } from '../toast'
+import { goodsImage } from '../goodsImage'
 
 const goods = ref([])
 const loading = ref(false)
+
+// 「当前时间」每秒刷新一次。
+// statusOf() 读的是 now.value，所以标签和按钮会自己跟着时间变 ——
+// 比如 12-10 00:00:00 那一秒，「即将开始」会自动变成「抢购中」，不用手动刷页面。
+const now = ref(Date.now())
+let timer = null
+
+onMounted(() => {
+  loadGoods()
+  timer = setInterval(() => { now.value = Date.now() }, 1000)
+})
+
+onUnmounted(() => {
+  // 和详情页一样的硬性要求：切走页面必须关掉，否则后台攒一堆空转的定时器
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
+})
 
 async function loadGoods() {
   loading.value = true
@@ -20,14 +40,16 @@ async function loadGoods() {
 }
 
 // 商品状态：即将开始 / 抢购中 / 已售罄 / 已结束
+// buyable 单独拎出来，模板里用它决定「按钮是金色可点还是灰色只读」，比在模板里拼条件清楚
 function statusOf(g) {
-  const now = Date.now()
-  const start = new Date(g.startTime).getTime()
-  const end = new Date(g.endTime).getTime()
-  if (g.stock <= 0) return { text: '已售罄', cls: 'off' }
-  if (now < start) return { text: '即将开始', cls: 'wait' }
-  if (now > end) return { text: '已结束', cls: 'off' }
-  return { text: '抢购中', cls: 'on' }
+  const start = Date.parse(g.startTime) || 0
+  const end = Date.parse(g.endTime) || 0
+  if (g.stock <= 0) return { text: '已售罄', cls: 'off', buyable: false }
+  // 时间解析失败 → 放行，别把用户挡在门外，后端才是最终裁决者
+  if (!start || !end) return { text: '抢购中', cls: 'on', buyable: true }
+  if (now.value < start) return { text: '即将开始', cls: 'wait', buyable: false }
+  if (now.value > end) return { text: '已结束', cls: 'off', buyable: false }
+  return { text: '抢购中', cls: 'on', buyable: true }
 }
 
 // 已抢比例，用来画进度条
@@ -43,12 +65,22 @@ onMounted(loadGoods)
 <template>
   <div class="page">
     <section class="hero">
-      <div class="hero-copy">
+      <div
+        class="hero-copy"
+        v-motion
+        :initial="{ opacity: 0, y: 26 }"
+        :enter="{ opacity: 1, y: 0, transition: { duration: 650 } }"
+      >
         <div class="eyebrow"><span class="live-dot"></span> 限时抢购进行中</div>
         <h1>今日<span class="grad">限量</span></h1>
         <p class="sub">每人限购一件，先到先得，售完即止。</p>
       </div>
-      <div class="hero-stat">
+      <div
+        class="hero-stat"
+        v-motion
+        :initial="{ opacity: 0, y: 20 }"
+        :enter="{ opacity: 1, y: 0, transition: { duration: 650, delay: 160 } }"
+      >
         <div class="stat-num mono">{{ goods.length }}</div>
         <div class="stat-label">在售商品</div>
       </div>
@@ -57,7 +89,19 @@ onMounted(loadGoods)
     <div v-if="loading" class="empty">加载中…</div>
 
     <div v-else-if="goods.length" class="grid">
-      <article v-for="g in goods" :key="g.id" class="goods">
+      <article
+        v-for="(g, i) in goods"
+        :key="g.id"
+        class="goods"
+        v-motion
+        :initial="{ opacity: 0, y: 24 }"
+        :enter="{ opacity: 1, y: 0, transition: { duration: 500, delay: 200 + i * 70 } }"
+      >
+        <!-- 商品图：没有配图的商品不渲染 <img>，避免请求 404 -->
+        <div v-if="goodsImage(g.id)" class="goods-thumb">
+          <img :src="goodsImage(g.id)" :alt="g.goodsName" loading="lazy" />
+        </div>
+
         <div class="goods-head">
           <span class="goods-id mono">NO.{{ String(g.id).padStart(3, '0') }}</span>
           <span :class="['tag', statusOf(g).cls]">{{ statusOf(g).text }}</span>
@@ -73,11 +117,21 @@ onMounted(loadGoods)
         <div class="bar"><i :style="{ width: soldPercent(g) + '%' }"></i></div>
         <div class="bar-note">已抢 {{ g.initialStock - g.stock }} 件</div>
 
+        <!-- 抢购中：金色按钮，进详情页下单 -->
         <router-link
-          v-if="g.stock > 0"
+          v-if="statusOf(g).buyable"
           :to="`/goods/${g.id}`"
           class="btn btn-primary goods-btn"
         >立即抢购</router-link>
+
+        <!-- 未开始 / 已结束：灰色描边，仍可进详情看倒计时，但不给「立即抢购」的暗示 -->
+        <router-link
+          v-else-if="g.stock > 0"
+          :to="`/goods/${g.id}`"
+          class="btn btn-ghost goods-btn"
+        >{{ statusOf(g).text }} · 查看详情</router-link>
+
+        <!-- 售罄：真禁用，进去也没意义 -->
         <button v-else class="btn goods-btn sold-out" disabled>已售罄</button>
       </article>
     </div>
@@ -186,8 +240,29 @@ onMounted(loadGoods)
 
 .goods:hover {
   border-color: rgba(230, 184, 119, .32);
-  transform: translateY(-2px);
+  /* v-motion 入场后会在元素上留 inline transform，hover 需要盖过它 */
+  transform: translateY(-2px) !important;
 }
+
+/* 商品图：负 margin 抵消卡片内边距，让图片铺满顶部；固定比例保证卡片高度整齐 */
+.goods-thumb {
+  aspect-ratio: 11 / 10;
+  margin: -26px -24px 22px;
+  overflow: hidden;
+  border-radius: var(--radius) var(--radius) 0 0;
+  background: rgba(255, 255, 255, .03);
+}
+
+.goods-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform .6s var(--ease);
+}
+
+/* 悬停时图片极轻微放大，商品页常见的小细节 */
+.goods:hover .goods-thumb img { transform: scale(1.05); }
 
 .goods-head {
   display: flex;
