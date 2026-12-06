@@ -13,7 +13,8 @@ import { toast, hideToast } from './toast'
         </router-link>
         <div class="topbar-meta">
           <span class="live-dot"></span>
-          <span>限时抢购 · 每人限购一件</span>
+          <span class="topbar-note">限时抢购 · 每人限购一件</span>
+          <router-link to="/orders" class="topbar-nav">我的订单</router-link>
         </div>
       </div>
     </header>

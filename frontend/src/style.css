@@ -157,10 +157,22 @@ button:focus-visible, a:focus-visible, input:focus-visible {
   color: var(--text-3);
 }
 
-.topbar-meta span:last-child {
+.topbar-meta .topbar-note {
   padding-left: 12px;
   border-left: 1px solid var(--line);
 }
+
+/* 顶部「我的订单」入口：和文字说明用同一条竖线分隔 */
+.topbar-nav {
+  padding-left: 12px;
+  border-left: 1px solid var(--line);
+  color: var(--text-2);
+  text-decoration: none;
+  transition: color .2s var(--ease);
+}
+
+.topbar-nav:hover,
+.topbar-nav.router-link-active { color: var(--brand); }
 
 .live-dot {
   width: 6px;
@@ -451,7 +463,8 @@ input::placeholder { color: var(--text-3); }
 
 @media (max-width: 640px) {
   .topbar-inner { padding: 14px 20px; }
-  .topbar-meta span:last-child { display: none; }
+  /* 手机上藏掉宣传语，保留「我的订单」入口 */
+  .topbar-note { display: none; }
   .card { padding: 22px 20px; border-radius: var(--radius); }
   .footer { padding: 24px 20px; }
 }

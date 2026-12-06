@@ -31,3 +31,17 @@ export const getOrder = (orderNo) =>
     axios.get(`${BASE}/order`,{params: {orderNo}})
 
 export const getGoodsById = (id) => axios.get(`${BASE}/goods/${id}`)
+
+// 我的订单列表：GET /api/seckill/orders?userId=123
+export const getMyOrders = (userId) =>
+    axios.get(`${BASE}/orders`, { params: { userId } })
+
+// 支付订单：POST /api/seckill/pay?orderNo=xxx
+export const payOrder = (orderNo) =>
+    axios.post(`${BASE}/pay`, null, { params: { orderNo } })
+
+// 取消订单：POST /api/seckill/cancel?orderNo=xxx
+// ⚠️ 路径结尾不能加斜杠：Spring Boot 3 默认关闭了「尾部斜杠匹配」，
+//    写成 /cancel/ 会直接 404
+export const cancelOrder = (orderNo) =>
+    axios.post(`${BASE}/cancel`, null, { params: { orderNo } })
