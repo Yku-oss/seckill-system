@@ -28,7 +28,7 @@
 - **端口不是默认值**：MySQL `3307`、Redis `6380`、RabbitMQ `5672`（管理台 `25672`）、应用 `8081`
 - **本地开发只起中间件**：`docker compose up -d mysql redis rabbitmq`，应用在 IDEA 里跑
 - **打镜像前必须先打包**：`mvn clean package -DskipTests`。Dockerfile 是 `COPY target/*.jar`，只跑 `docker build` 会把旧 jar 打进镜像
-- **IDEA 会跑不过容器**：`docker-compose.prod.yml` 的 app/nginx 曾是 `restart: always`，已在容器上改成 `no`；改文件本身还没做
+- **IDEA 会跑不过容器**：`docker-compose.prod.yml` 已改为 `restart: unless-stopped`——Docker 重启后容器自动起，但手动 stop 过的不会被拉起。
 - **JAVA_HOME**：`C:/Program Files/Java/jdk-21.0.10`
 - **Maven 本地仓库**：`D:\develop\maven-repository`（不是默认 `~/.m2`）
 - **时区统一东八区**：两份 compose 都设 `TZ=Asia/Shanghai`，前端时间不加 `'Z'`

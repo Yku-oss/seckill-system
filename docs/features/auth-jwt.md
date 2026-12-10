@@ -57,8 +57,10 @@
 
 ## 待办
 
-- [ ] `WebCorsConfig` 收紧到具体域名
-- [ ] `docker-compose.prod.yml` 的 app/nginx `restart: always` 改成 `no`（当前只在本地容器上改过，文件未改）
+- [x] `WebCorsConfig` 收紧（已改为只允许本地开发地址，线上同源不需要 CORS）
+- [x] `docker-compose.prod.yml` 的 restart 改为 `unless-stopped`
+- [ ] 浏览器实测（本地 5173 + 线上）——**实测通过后再删线上备份文件**
+- [ ] 压测脚本适配 token（当前仍发 userId，不可用）
 
 ## 部署记录（2026-12-10）
 
