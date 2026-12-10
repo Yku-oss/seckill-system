@@ -4,13 +4,11 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { getGoodsById, doSeckill } from '../api.js'
 import { showToast } from '../toast'
-import { getUserId } from '../user'
 import { goodsImage } from '../goodsImage'
 
 const route = useRoute()
 const id = route.params.id
 
-const userId = ref(getUserId())
 const buying = ref(false)
 const orderResult = ref(null)
 const loading = ref(false)
@@ -101,7 +99,7 @@ async function handleBuy() {
 
   buying.value = true
   try {
-    const res = await doSeckill(userId.value, id)
+    const res = await doSeckill(id)
     const body = res.data
 
     if (body.code === 200) {
@@ -165,7 +163,6 @@ async function handleBuy() {
           </div>
           <div class="kv-row"><span>开始时间</span><b class="mono">{{ goods.startTime }}</b></div>
           <div class="kv-row"><span>结束时间</span><b class="mono">{{ goods.endTime }}</b></div>
-          <div class="kv-row"><span>当前用户</span><b class="mono">#{{ userId }}</b></div>
           <div class="kv-row">
             <span>{{ phaseLabel }}</span>
             <b :class="['mono', 'countdown', phase]">

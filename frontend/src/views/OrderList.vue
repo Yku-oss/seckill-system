@@ -22,7 +22,7 @@ let lastAutoRefresh = 0      // 自动刷新节流，避免每秒都请求后端
 async function loadOrders(silent = false) {
   if (!silent) loading.value = true
   try {
-    const res = await getMyOrders(userId.value)
+    const res = await getMyOrders()
     if (res.data.code === 200) {
       orders.value = res.data.data || []
       fetchedAt.value = Date.now()          // 基准时间跟着接口一起更新
