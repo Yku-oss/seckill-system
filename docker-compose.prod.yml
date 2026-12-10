@@ -5,7 +5,9 @@
 #   1. 多了 app（Spring Boot）和 nginx 两个服务
 #   2. 中间件不再映射端口到宿主机 —— 只在 compose 内网可见
 #      公网只暴露 80，MySQL/Redis/RabbitMQ 全部藏在内部
-#   3. 加了 restart: always 与内存限制，适配 2 核 2G 小机
+#   3. 加了 restart: unless-stopped 与内存限制，适配 2 核 2G 小机
+#      用 unless-stopped 而非 always：Docker 重启后容器会自动起来，
+#      但手动 stop 过的不会被拉起 —— 本地跑这份文件时不会和 IDEA 抢 8081
 #
 # 启动：docker compose -f docker-compose.prod.yml up -d --build
 # ============================================================
@@ -13,7 +15,7 @@ services:
   mysql:
     image: mysql:8.0
     container_name: seckill-mysql
-    restart: always
+    restart: unless-stopped
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
       MYSQL_DATABASE: seckill
@@ -37,7 +39,7 @@ services:
   redis:
     image: redis:7
     container_name: seckill-redis
-    restart: always
+    restart: unless-stopped
     # noeviction：库存 key 绝不能被 LRU 淘汰，否则会凭空多出库存
     command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
     volumes:
@@ -47,7 +49,7 @@ services:
   rabbitmq:
     image: rabbitmq:3-management
     container_name: seckill-rabbitmq
-    restart: always
+    restart: unless-stopped
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS}
@@ -57,7 +59,7 @@ services:
   app:
     build: .
     container_name: seckill-app
-    restart: always
+    restart: unless-stopped
     depends_on:
       mysql:
         condition: service_healthy     # 必须等 MySQL 真正 ping 通，否则启动就崩
@@ -80,7 +82,7 @@ services:
   nginx:
     image: nginx:alpine
     container_name: seckill-nginx
-    restart: always
+    restart: unless-stopped
     depends_on:
       - app
     ports:
