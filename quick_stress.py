@@ -1,4 +1,18 @@
-import requests, threading, time, statistics, sys
+import requests, threading, time, statistics, sys, os
+from pathlib import Path
+
+
+def _load_mysql_pwd():
+    """从项目根的 .env 读密码，避免把凭据写死在脚本里。"""
+    p = Path(__file__).with_name(".env")
+    if p.exists():
+        for line in p.read_text(encoding="utf-8").splitlines():
+            if line.startswith("MYSQL_ROOT_PASSWORD="):
+                return line.split("=", 1)[1].strip()
+    return os.environ.get("MYSQL_ROOT_PASSWORD", "")
+
+
+MYSQL_PWD = _load_mysql_pwd()
 
 URL = "http://localhost:8081/api/seckill/redis"
 
@@ -48,7 +62,7 @@ def run(conc, total):
 
 # 重置库存
 import subprocess
-subprocess.run(["docker", "exec", "seckill-mysql", "mysql", "-uroot", "-p123456", "seckill", "-e",
+subprocess.run(["docker", "exec", "seckill-mysql", "mysql", "-uroot", f"-p{MYSQL_PWD}", "seckill", "-e",
     "UPDATE seckill_goods SET stock=100, version=0 WHERE id=1; DELETE FROM seckill_order WHERE goods_id=1;"],
     capture_output=True, timeout=10)
 subprocess.run(["docker", "exec", "seckill-redis", "redis-cli", "SET", "seckill:stock:1", "100"],
@@ -60,7 +74,7 @@ run(100, 100)
 time.sleep(2)
 
 # 重置
-subprocess.run(["docker", "exec", "seckill-mysql", "mysql", "-uroot", "-p123456", "seckill", "-e",
+subprocess.run(["docker", "exec", "seckill-mysql", "mysql", "-uroot", f"-p{MYSQL_PWD}", "seckill", "-e",
     "UPDATE seckill_goods SET stock=100, version=0 WHERE id=1; DELETE FROM seckill_order WHERE goods_id=1;"],
     capture_output=True, timeout=10)
 subprocess.run(["docker", "exec", "seckill-redis", "redis-cli", "SET", "seckill:stock:1", "100"],
@@ -72,7 +86,7 @@ run(500, 500)
 time.sleep(2)
 
 # 重置
-subprocess.run(["docker", "exec", "seckill-mysql", "mysql", "-uroot", "-p123456", "seckill", "-e",
+subprocess.run(["docker", "exec", "seckill-mysql", "mysql", "-uroot", f"-p{MYSQL_PWD}", "seckill", "-e",
     "UPDATE seckill_goods SET stock=100, version=0 WHERE id=1; DELETE FROM seckill_order WHERE goods_id=1;"],
     capture_output=True, timeout=10)
 subprocess.run(["docker", "exec", "seckill-redis", "redis-cli", "SET", "seckill:stock:1", "100"],
@@ -84,7 +98,7 @@ run(1000, 1000)
 time.sleep(2)
 
 # 重置
-subprocess.run(["docker", "exec", "seckill-mysql", "mysql", "-uroot", "-p123456", "seckill", "-e",
+subprocess.run(["docker", "exec", "seckill-mysql", "mysql", "-uroot", f"-p{MYSQL_PWD}", "seckill", "-e",
     "UPDATE seckill_goods SET stock=100, version=0 WHERE id=1; DELETE FROM seckill_order WHERE goods_id=1;"],
     capture_output=True, timeout=10)
 subprocess.run(["docker", "exec", "seckill-redis", "redis-cli", "SET", "seckill:stock:1", "100"],

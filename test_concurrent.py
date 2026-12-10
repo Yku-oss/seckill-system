@@ -29,6 +29,7 @@
 """
 import subprocess
 import sys
+import os
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
@@ -40,7 +41,7 @@ ENDPOINT = "redis"                    # 秒杀主接口
 GOODS_ID = 1
 MYSQL = r"C:\Program Files\MySQL\MySQL Server 8.0\bin\mysql.exe"
 MEMURAI = r"C:\Program Files\Memurai\memurai-cli.exe"
-MYSQL_ARGS = ["-uroot", "-p123456", "-h", "127.0.0.1", "-P", "3307", "seckill"]
+MYSQL_ARGS = ["-uroot", f"-p{os.environ.get('MYSQL_ROOT_PASSWORD', '')}", "-h", "127.0.0.1", "-P", "3307", "seckill"]
 
 # ==================== 参数 ====================
 concurrency = int(sys.argv[1]) if len(sys.argv) > 1 else 50

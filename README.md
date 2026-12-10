@@ -346,7 +346,7 @@ mvn spring-boot:run
 
 访问 `http://localhost:8081/api/seckill/redis?userId=1&goodsId=1` 测试。
 
-**RabbitMQ 管理台**：http://localhost:15672 （guest / guest）
+**RabbitMQ 管理台**：http://localhost:25672 （账号密码见 `.env` 里的 `RABBITMQ_DEFAULT_USER` / `RABBITMQ_DEFAULT_PASS`）
 
 ### 容器化运行
 

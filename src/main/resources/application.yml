@@ -11,7 +11,7 @@ spring:
   datasource:
     url: jdbc:mysql://localhost:3307/seckill?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
     username: root
-    password: 123456
+    password: ${MYSQL_ROOT_PASSWORD}
     driver-class-name: com.mysql.cj.jdbc.Driver
     hikari:
       read-only: false
@@ -30,8 +30,8 @@ spring:
   rabbitmq:
     host: localhost
     port: 5672
-    username: guest
-    password: guest
+    username: ${RABBITMQ_DEFAULT_USER}
+    password: ${RABBITMQ_DEFAULT_PASS}
     connection-timeout: 1s
     publisher-confirm-type: correlated
     publisher-returns: true
@@ -63,3 +63,6 @@ seckill:
   limit:
     capacity: 10000   # 令牌桶容量（压测临时调大，测完改回 10）
     rate: 100        # 令牌补充速率（压测临时调大，测完改回 5）
+jwt:
+  secret: ${JWT_SECRET:}
+  expiration: 7200000

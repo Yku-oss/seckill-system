@@ -7,6 +7,21 @@ import threading
 import time
 import subprocess
 import sys
+import os
+from pathlib import Path
+
+
+def _load_mysql_pwd():
+    """从项目根的 .env 读密码，避免把凭据写死在脚本里。"""
+    p = Path(__file__).with_name(".env")
+    if p.exists():
+        for line in p.read_text(encoding="utf-8").splitlines():
+            if line.startswith("MYSQL_ROOT_PASSWORD="):
+                return line.split("=", 1)[1].strip()
+    return os.environ.get("MYSQL_ROOT_PASSWORD", "")
+
+
+MYSQL_PWD = _load_mysql_pwd()
 
 URL = "http://localhost:8081/api/seckill/redis"
 GOODS_ID = 1
@@ -17,7 +32,7 @@ def reset_stock():
     """压测前重置库存为 100"""
     cmd = [
         "docker", "exec", "seckill-mysql",
-        "mysql", "-uroot", "-p123456", "seckill", "-e",
+        "mysql", "-uroot", f"-p{MYSQL_PWD}", "seckill", "-e",
         f"UPDATE seckill_goods SET stock={INITIAL_STOCK}, version=0 WHERE id={GOODS_ID}; "
         f"DELETE FROM seckill_order WHERE goods_id={GOODS_ID};"
     ]
