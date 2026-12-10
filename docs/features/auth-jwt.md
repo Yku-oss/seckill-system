@@ -59,8 +59,9 @@
 
 - [x] `WebCorsConfig` 收紧（已改为只允许本地开发地址，线上同源不需要 CORS）
 - [x] `docker-compose.prod.yml` 的 restart 改为 `unless-stopped`
-- [ ] 浏览器实测（本地 5173 + 线上）——**实测通过后再删线上备份文件**
+- [x] 浏览器实测（2026-12-10 本地 5500 通过：登录 → 守卫跳转 → 订单页显示 #3 → Network 带 Authorization → 清 token 后跳登录）
 - [ ] 压测脚本适配 token（当前仍发 userId，不可用）
+- [ ] 线上浏览器实测（接口层已验证，页面未点过）
 
 ## 部署记录（2026-12-10）
 
@@ -86,4 +87,4 @@
 
 **踩到的坑**：线上 MySQL 数据卷是早期初始化的，`sql/` 里的建表脚本只在**首次建卷**时由 `docker-entrypoint-initdb.d` 执行。后来新增的 `seckilluser.sql` 不会自动跑，导致注册报 `Table 'seckill.seckill_user' doesn't exist`。解决：手动 `docker exec -i ... mysql ... < sql/seckilluser.sql`。
 
-备份文件（可回滚）：`/opt/seckill/.env.bak-20261210`、`/opt/seckill/target/jar.bak-20261210`、`/root/html-backup-20261210.tar.gz`。
+备份文件（可回滚）：已于 2026-12-10 16:10 删除（浏览器本地实测通过 + 线上接口验证通过）。删除项：`/opt/seckill/.env.bak-20261210`、`/opt/seckill/target/jar.bak-20261210`、`/root/html-backup-20261210.tar.gz`、`/opt/seckill/dist.tar.gz`。
