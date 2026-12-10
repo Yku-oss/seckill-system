@@ -28,12 +28,12 @@ public interface SeckillOrderMapper {
 
     // 支付：状态置 1，同时记下支付时刻。
     // pay_time 不能漏 —— 订单页要显示「已于 xx:xx 支付」，少了这个字段只能显示「已于 — 支付」。
-    @Update("UPDATE seckill_order SET status = 1, pay_time = NOW() WHERE order_no = #{orderNo} AND status = 0")
-    int makePaid(@Param("orderNo") String orderNo);
+    @Update("UPDATE seckill_order SET status = 1, pay_time = NOW() WHERE order_no = #{orderNo} AND user_id = #{userId} AND status = 0")
+    int makePaid(@Param("orderNo") String orderNo, @Param("userId") Long userId);
 
     // 取消：状态置 2，同时记下关闭时刻（超时取消和手动取消走同一条 SQL）
-    @Update("UPDATE seckill_order SET status = 2, close_time = NOW() WHERE order_no = #{orderNo} AND status = 0")
-    int cancel(@Param("orderNo") String orderNo);
+    @Update("UPDATE seckill_order SET status = 2, close_time = NOW() WHERE order_no = #{orderNo} AND user_id = #{userId} AND status = 0")
+    int cancel(@Param("orderNo") String orderNo, @Param("userId") Long userId);
 
     @Select("SELECT * FROM seckill_order WHERE order_no = #{orderNo}")
     SeckillOrder selectByOrderNo(@Param("orderNo") String orderNo);

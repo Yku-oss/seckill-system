@@ -103,7 +103,7 @@ public class OrderTimeoutConsumer {
             // cancel() 内部 SQL 带条件：WHERE order_no=? AND status=0
             //   返回 1 → 取消成功
             //   返回 0 → 说明这期间状态变了（比如刚支付），取消失败
-            int rows = seckillOrderMapper.cancel(orderNo);
+            int rows = seckillOrderMapper.cancel(orderNo, order.getUserId());
 
             if (rows == 0) {
                 // 影响行数为 0 → 没取消成功 → 【不能回补库存】（否则库存会多出来）

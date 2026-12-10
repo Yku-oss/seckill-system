@@ -163,7 +163,7 @@ private static final String STOCK_LUA_ACK =
                     // 为什么用 Redis 的 TIME 而不是 Lua 的 os.time()？
                     //   因为 Redis 是有状态的，用 Redis 服务器的时间才能保证
                     //   多个节点/多次调用之间"补令牌"的基准一致
-                    "local time = redis.call('TIME') " +       // 返回 {秒, 微秒}，如 {"1760668800", "123456"}
+                    "local time = redis.call('TIME') " +       // 返回 {秒, 微秒}，如 {"1760668800", "500123"}
                     "local now = tonumber(time[1]) " +          // 只取秒数：1760668800
 
                     // ---------- 第 3 步：从 Hash 里取出桶的当前状态 ----------
@@ -333,25 +333,26 @@ public Result<?> doSeckillByRedis(Long userId, Long goodsId) {
     }
 
     @Transactional
-    public Result<?> payOrder(String orderNo) {
-        int lows = orderMapper.makePaid(orderNo);
+    public Result<?> payOrder(String orderNo,Long userId) {
+        int lows = orderMapper.makePaid(orderNo,userId);
         if(lows == 0){
             // 影响 0 行有两种可能：订单号不存在，或者它已经不是「待支付」了（已支付/已取消）。
             // 文案不能只写"订单不存在" —— 用户刚付完再点一次，会以为自己这单凭空消失了。
-            return Result.error(400,"订单不存在或状态已变更，请刷新后重试");
+            return Result.error(400,"订单不存在、不属于你或状态已变更，请刷新后重试");
         }
-        return Result.success("下单成功");
+        return Result.success("支付成功");
     }
 
         @Transactional
-    public Result<?> cancelOrder(String orderNo) {
+    public Result<?> cancelOrder(String orderNo,Long userId) {
         // 1. 查订单，拿到 goodsId（取消要还库存，得知道是哪个商品）
         SeckillOrder order = orderMapper.selectByOrderNo(orderNo);
-        if (order == null) {
-            return Result.error(404, "订单不存在");
+        if (order == null || !userId.equals(order.getUserId())) {
+            return Result.error(404, "订单不存在或无权操作");
         }
+
         // 2. 取消订单（只有 status=0 待支付的才能取消成 2）
-        int rows = orderMapper.cancel(orderNo);
+        int rows = orderMapper.cancel(orderNo,userId);
         if (rows == 0) {
             return Result.error(400, "订单不是待支付状态，无法取消");
         }
@@ -389,10 +390,10 @@ public Result<?> doSeckillByRedis(Long userId, Long goodsId) {
         return Result.success(goods);
     }
 
-    public Result<?> queryOrderByNo(String orderNo) {
+    public Result<?> queryOrderByNo(String orderNo, Long userId) {
         SeckillOrder order = orderMapper.selectByOrderNo(orderNo);
-        if(order == null){
-            return Result.error(404, "订单不存在");
+        if (order == null || !userId.equals(order.getUserId())) {
+            return Result.error(404, "订单不存在或无权操作");
         }
         return Result.success(order);
     }
