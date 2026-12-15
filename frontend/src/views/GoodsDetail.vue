@@ -195,9 +195,14 @@ async function handleBuy() {
         <div class="dialog">
           <div class="dialog-icon">✓</div>
           <h3 class="dialog-title">抢购成功</h3>
-          <p class="dialog-sub">订单已创建，请留意后续通知</p>
+          <!-- 下单是异步落库（MQ 消费后才写订单表），弹窗此刻只拿到单号，订单可能还没进库。
+               别说"订单已创建"，否则用户立刻点「我的订单」会看到空列表。 -->
+          <p class="dialog-sub">订单号已生成，正在异步落库，请稍后到「我的订单」查看</p>
           <div class="dialog-no mono">{{ orderResult.orderNo }}</div>
-          <button class="btn btn-primary dialog-btn" @click="orderResult = null">知道了</button>
+          <div class="dialog-actions">
+            <router-link to="/orders" class="btn btn-ghost dialog-btn" @click="orderResult = null">查看订单</router-link>
+            <button class="btn btn-primary dialog-btn" @click="orderResult = null">知道了</button>
+          </div>
         </div>
       </div>
     </transition>
@@ -388,7 +393,8 @@ async function handleBuy() {
   word-break: break-all;
 }
 
-.dialog-btn { width: 100%; height: 44px; margin-top: 22px; }
+.dialog-actions { display: flex; gap: 10px; margin-top: 22px; }
+.dialog-btn { flex: 1; height: 44px; margin-top: 0; display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
 
 .fade-enter-active, .fade-leave-active { transition: opacity .22s var(--ease); }
 .fade-enter-from, .fade-leave-to { opacity: 0; }

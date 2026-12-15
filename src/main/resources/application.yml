@@ -61,8 +61,8 @@ seckill:
   mq:
     fail-test: false    # 打开：消费者故意抛异常（验证死信）；关闭：正常
   limit:
-    capacity: 10000   # 令牌桶容量（压测临时调大，测完改回 10）
-    rate: 100        # 令牌补充速率（压测临时调大，测完改回 5）
+    capacity: 10000   # 本机压测档：故意放宽，让流量打穿到 DB 层测真实并发；现场演示 429 用 cloud profile（100/20）
+    rate: 100         # 同上：本机不限流，压测无需再临时调大；测完不用改回
 jwt:
   secret: ${JWT_SECRET:}
   expiration: 7200000

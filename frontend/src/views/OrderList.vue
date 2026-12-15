@@ -8,8 +8,36 @@ import { getUserId } from '../user'
 const userId = ref(getUserId())
 const orders = ref([])
 const loading = ref(false)
-const payingNo = ref('')     // 正在支付的那一单，防止重复点击
-const cancelingNo = ref('')  // 正在取消的那一单
+// 正在处理中的订单号集合：按订单维度防重复点击，点一单不会把别的单也变灰。
+// Vue 3 的 ref 包 Set 是响应式的，add/delete 会触发视图更新。
+const payingNos = ref(new Set())
+const cancelingNos = ref(new Set())
+function isBusy(o) {
+  return payingNos.value.has(o.orderNo) || cancelingNos.value.has(o.orderNo)
+}
+
+// ---------- 状态筛选 + 分页 ----------
+// status: null=全部 / 0待支付 / 1已支付 / 2已取消
+const activeStatus = ref(null)
+const page = ref(1)
+const pageSize = 20
+const hasMore = ref(false)
+const tabs = [
+  { value: null, label: '全部' },
+  { value: 0, label: '待支付' },
+  { value: 1, label: '已支付' },
+  { value: 2, label: '已取消' }
+]
+
+function switchStatus(value) {
+  if (activeStatus.value === value) return
+  activeStatus.value = value
+  page.value = 1
+  loadOrders()
+}
+
+function nextPage() { page.value += 1; loadOrders() }
+function prevPage() { if (page.value > 1) { page.value -= 1; loadOrders() } }
 
 // ---------- 支付倒计时 ----------
 // 基准：接口返回 remainSeconds 的那一刻，同时记下当时的本地时间
@@ -18,19 +46,38 @@ const fetchedAt = ref(Date.now())
 const now = ref(Date.now())
 let timer = null
 let lastAutoRefresh = 0      // 自动刷新节流，避免每秒都请求后端
+// 倒计时归零后自动回查的次数上限。后端若一直返回 status=0 + remainSeconds=0，
+// 没有上限的话页面会每 5 秒请求一次、永不停止。到上限就停手，提示用户手动刷新。
+let expiredRefreshCount = 0
+const MAX_EXPIRED_REFRESH = 12   // 12 次 × 5 秒 ≈ 1 分钟
+const expiredStopped = ref(false)
+
+// 本地倒计时真正走到 0 才算需要回查；remainOf 对 status≠0 / null 返回 null，天然排除
+function hasExpiredPending() {
+  return orders.value.some(o => remainOf(o) === 0)
+}
 
 async function loadOrders(silent = false) {
   if (!silent) loading.value = true
   try {
-    const res = await getMyOrders()
+    const params = { page: page.value, pageSize }
+    if (activeStatus.value !== null) params.status = activeStatus.value
+    const res = await getMyOrders(params)
     if (res.data.code === 200) {
       orders.value = res.data.data || []
+      hasMore.value = orders.value.length === pageSize   // 拉满一页就认为还有下一页
       fetchedAt.value = Date.now()          // 基准时间跟着接口一起更新
+      // 后端状态推进了（不再有归零待支付单）就把回查计数清零，下次归零可重新回查
+      if (!hasExpiredPending()) {
+        expiredRefreshCount = 0
+        expiredStopped.value = false
+      }
     } else if (!silent) {
       showToast(res.data.message || '订单加载失败', 'error')
     }
   } catch (e) {
-    if (!silent) showToast('网络异常，请稍后重试', 'error')
+    // 后端已把业务码映射成真实 HTTP 状态（429/404/500），这里读响应体 message 更准确
+    if (!silent) showToast(e.response?.data?.message || '网络异常，请稍后重试', 'error')
   } finally {
     loading.value = false
   }
@@ -44,9 +91,11 @@ onMounted(() => {
     // 倒计时归零 ≠ 订单已经取消：真正取消的是延迟队列（TTL + 死信），
     // 可能比倒计时晚几秒。所以归零后要去问后端，而不是自己把卡片改成"已取消"。
     // 加 5 秒节流：否则归零后的每一秒都会发一次请求。
-    const hasExpired = orders.value.some(o => o.status === 0 && remainOf(o) === 0)
-    if (hasExpired && Date.now() - lastAutoRefresh > 5000) {
+    if (expiredStopped.value) return   // 到上限后不再自动回查，等用户手动触发
+    if (hasExpiredPending() && Date.now() - lastAutoRefresh > 5000) {
+      expiredRefreshCount += 1
       lastAutoRefresh = Date.now()
+      if (expiredRefreshCount >= MAX_EXPIRED_REFRESH) expiredStopped.value = true
       loadOrders(true)
     }
   }, 1000)
@@ -62,12 +111,14 @@ onUnmounted(() => {
 // 待支付剩余秒数；null 表示这一单不需要倒计时（已支付/已取消）
 function remainOf(o) {
   if (o.status !== 0 || o.remainSeconds == null) return null
-  const elapsed = Math.floor((now.value - fetchedAt.value) / 1000)
+  // clamp 到 0：刚 load 完 fetchedAt 可能比 now 的上一秒快照新，负数会让倒计时倒着走
+  const elapsed = Math.max(0, Math.floor((now.value - fetchedAt.value) / 1000))
   return Math.max(0, o.remainSeconds - elapsed)
 }
 
 // 秒 → "29:58"（支付时限只有 30 分钟，不需要小时位）
 function fmtRemain(sec) {
+  if (sec == null) return '--:--'   // 后端没给倒计时，别显示成会误导人的 00:00
   const m = Math.floor(sec / 60)
   const s = sec % 60
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
@@ -98,8 +149,8 @@ function closedText(o) {
 }
 
 async function handlePay(o) {
-  if (payingNo.value) return
-  payingNo.value = o.orderNo
+  if (isBusy(o)) return          // 只拦「这一单」，别的订单照常可点
+  payingNos.value.add(o.orderNo)
   try {
     const res = await payOrder(o.orderNo)
     if (res.data.code === 200) {
@@ -112,19 +163,19 @@ async function handlePay(o) {
   } catch (e) {
     showToast(e.response?.data?.message || '网络异常，请稍后重试', 'error')
   } finally {
-    payingNo.value = ''
+    payingNos.value.delete(o.orderNo)   // 只清这一单，不碰别的订单
   }
 }
 
 async function handleCancel(o) {
-  if (cancelingNo.value) return          // 防连点：上一单还在取消中就直接退出
+  if (isBusy(o)) return                  // 只拦「这一单」，别的订单照常可点
 
   // confirm 是浏览器自带的方法，弹一个「确定/取消」的原生对话框，
   // 用户点「确定」返回 true，点「取消」返回 false。
   // 这里必须二次确认：取消之后一人一单的标记不会释放，这一单就真的没机会了。
   if (!confirm('取消后不可恢复，同一商品也无法再次抢购，确定要取消吗？')) return
 
-  cancelingNo.value = o.orderNo
+  cancelingNos.value.add(o.orderNo)
   try {
     const res = await cancelOrder(o.orderNo)
     if (res.data.code === 200) {
@@ -136,7 +187,7 @@ async function handleCancel(o) {
   } catch (e) {
     showToast(e.response?.data?.message || '网络异常，请稍后重试', 'error')
   } finally {
-    cancelingNo.value = ''                  // 不管成功还是抛异常，都要把状态清掉，否则按钮永远卡在"取消中…"
+    cancelingNos.value.delete(o.orderNo)    // 不管成功还是异常都清掉，否则按钮永远卡在"取消中…"
   }
 }
 
@@ -160,6 +211,16 @@ async function handleCancel(o) {
         <b class="mono">#{{ userId }}</b>
       </div>
     </section>
+
+    <!-- 状态筛选 tab：切换后回到第 1 页重新拉 -->
+    <div class="tabs">
+      <button
+        v-for="t in tabs"
+        :key="String(t.value)"
+        :class="['tab', { active: activeStatus === t.value }]"
+        @click="switchStatus(t.value)"
+      >{{ t.label }}</button>
+    </div>
 
     <div v-if="loading" class="empty">加载中…</div>
 
@@ -189,20 +250,20 @@ async function handleCancel(o) {
           <template v-if="o.status === 0">
             <div class="remain">
               <span class="remain-label">剩余支付时间</span>
-              <b class="mono" :class="{ urgent: remainOf(o) <= 300 }">{{ fmtRemain(remainOf(o)) }}</b>
+              <b class="mono" :class="{ urgent: remainOf(o) != null && remainOf(o) <= 300 }">{{ fmtRemain(remainOf(o)) }}</b>
             </div>
             <div class="pay-group">
               <button
                 class="btn btn-ghost cancel-btn"
-                :disabled="!!payingNo || !!cancelingNo"
+                :disabled="isBusy(o)"
                 @click="handleCancel(o)"
-              >{{ cancelingNo === o.orderNo ? '取消中…' : '取消订单' }}</button>
+              >{{ cancelingNos.has(o.orderNo) ? '取消中…' : '取消订单' }}</button>
 
               <button
                 class="btn btn-primary pay-btn"
-                :disabled="!!payingNo || !!cancelingNo"
+                :disabled="isBusy(o)"
                 @click="handlePay(o)"
-              >{{ payingNo === o.orderNo ? '处理中…' : '立即支付' }}</button>
+              >{{ payingNos.has(o.orderNo) ? '处理中…' : '立即支付' }}</button>
             </div>
           </template>
 
@@ -215,6 +276,13 @@ async function handleCancel(o) {
           <div v-else class="done muted">{{ closedText(o) }}</div>
         </div>
       </article>
+
+      <!-- 分页：一人一单场景下通常只有一页，但订单多时仍能翻 -->
+      <div class="pager">
+        <button class="btn btn-ghost" :disabled="page <= 1" @click="prevPage">← 上一页</button>
+        <span class="pager-info">第 {{ page }} 页</span>
+        <button class="btn btn-ghost" :disabled="!hasMore" @click="nextPage">下一页 →</button>
+      </div>
     </div>
 
     <div v-else class="empty-box">
@@ -261,8 +329,33 @@ async function handleCancel(o) {
 
 .who b { font-size: 16px; color: var(--brand); letter-spacing: .02em; }
 
+/* ---------- 状态筛选 tab ---------- */
+.tabs { display: flex; gap: 8px; margin-bottom: 20px; flex-wrap: wrap; }
+.tab {
+  padding: 7px 15px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: border-color .2s, color .2s, background .2s;
+}
+.tab:hover { border-color: rgba(230, 184, 119, .3); }
+.tab.active {
+  color: var(--brand);
+  border-color: rgba(230, 184, 119, .45);
+  background: rgba(230, 184, 119, .1);
+}
+
 /* ---------- 订单卡片 ---------- */
 .list { display: flex; flex-direction: column; gap: 14px; }
+
+/* ---------- 分页 ---------- */
+.pager { display: flex; align-items: center; justify-content: center; gap: 18px; margin-top: 8px; }
+.pager .btn { height: 36px; padding: 0 16px; font-size: 12px; }
+.pager .btn:disabled { opacity: .4; cursor: not-allowed; }
+.pager-info { font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
 
 .order {
   display: flex;

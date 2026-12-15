@@ -1,6 +1,8 @@
 import requests, threading, time, statistics, sys, os
 from pathlib import Path
 
+from stress_token import get_tokens
+
 
 def _load_mysql_pwd():
     """从项目根的 .env 读密码，避免把凭据写死在脚本里。"""
@@ -16,15 +18,18 @@ MYSQL_PWD = _load_mysql_pwd()
 
 URL = "http://localhost:8081/api/seckill/redis"
 
-def run(conc, total):
+def run(conc, total, tokens):
     results = []
     lock = threading.Lock()
     done = [0]
 
-    def worker(uid):
+    def worker(i):
+        # 用请求序号轮换 token：userId 从 token 解出，不再走请求参数
         try:
+            token = tokens[i % len(tokens)]
             s = time.time()
-            r = requests.post(URL, data={"userId": uid, "goodsId": 1}, timeout=10)
+            r = requests.post(URL, data={"goodsId": 1},
+                              headers={"Authorization": f"Bearer {token}"}, timeout=10)
             e = time.time() - s
             try:
                 b = r.json().get("code", r.status_code)
@@ -42,7 +47,7 @@ def run(conc, total):
     for i in range(total):
         while len(ts) - done[0] >= conc:
             time.sleep(0.003)
-        t = threading.Thread(target=worker, args=(i + 10000,))
+        t = threading.Thread(target=worker, args=(i,))
         ts.append(t)
         t.start()
     for t in ts:
@@ -60,52 +65,44 @@ def run(conc, total):
     print(f"conc={conc} total={total} ok={ok} soldout={so} limit={lm} err={er} time={tt:.2f}s QPS={qps:.1f} avg={avg:.1f}ms p95={p95:.1f}ms")
     sys.stdout.flush()
 
-# 重置库存
+# 重置库存 + 一人一单标记 + 令牌桶
 import subprocess
-subprocess.run(["docker", "exec", "seckill-mysql", "mysql", "-uroot", f"-p{MYSQL_PWD}", "seckill", "-e",
-    "UPDATE seckill_goods SET stock=100, version=0 WHERE id=1; DELETE FROM seckill_order WHERE goods_id=1;"],
-    capture_output=True, timeout=10)
-subprocess.run(["docker", "exec", "seckill-redis", "redis-cli", "SET", "seckill:stock:1", "100"],
-    capture_output=True, timeout=5)
-print("stock reset to 100")
+def reset():
+    subprocess.run(["docker", "exec", "seckill-mysql", "mysql", "-uroot", f"-p{MYSQL_PWD}", "seckill", "-e",
+        "UPDATE seckill_goods SET stock=100, version=0 WHERE id=1; DELETE FROM seckill_order WHERE goods_id=1;"],
+        capture_output=True, timeout=10)
+    # 一人一单标记必须清：token 池用户固定，不清则第二轮全部「已抢过」，测不到库存链路
+    subprocess.run(["docker", "exec", "seckill-redis", "redis-cli", "DEL", "seckill:user:1"],
+        capture_output=True, timeout=5)
+    subprocess.run(["docker", "exec", "seckill-redis", "redis-cli", "SET", "seckill:stock:1", "100"],
+        capture_output=True, timeout=5)
+    subprocess.run(["docker", "exec", "seckill-redis", "redis-cli", "DEL", "seckill:limit:all"],
+        capture_output=True, timeout=5)
+    print("stock reset to 100")
+    sys.stdout.flush()
+
+reset()
+
+# 四轮压测最多 2000 请求，一次备足 token 轮换使用
+tokens = get_tokens(2000)
+print(f"prepared {len(tokens)} user tokens")
 sys.stdout.flush()
 
-run(100, 100)
+run(100, 100, tokens)
 time.sleep(2)
 
-# 重置
-subprocess.run(["docker", "exec", "seckill-mysql", "mysql", "-uroot", f"-p{MYSQL_PWD}", "seckill", "-e",
-    "UPDATE seckill_goods SET stock=100, version=0 WHERE id=1; DELETE FROM seckill_order WHERE goods_id=1;"],
-    capture_output=True, timeout=10)
-subprocess.run(["docker", "exec", "seckill-redis", "redis-cli", "SET", "seckill:stock:1", "100"],
-    capture_output=True, timeout=5)
-print("stock reset to 100")
-sys.stdout.flush()
+reset()
 
-run(500, 500)
+run(500, 500, tokens)
 time.sleep(2)
 
-# 重置
-subprocess.run(["docker", "exec", "seckill-mysql", "mysql", "-uroot", f"-p{MYSQL_PWD}", "seckill", "-e",
-    "UPDATE seckill_goods SET stock=100, version=0 WHERE id=1; DELETE FROM seckill_order WHERE goods_id=1;"],
-    capture_output=True, timeout=10)
-subprocess.run(["docker", "exec", "seckill-redis", "redis-cli", "SET", "seckill:stock:1", "100"],
-    capture_output=True, timeout=5)
-print("stock reset to 100")
-sys.stdout.flush()
+reset()
 
-run(1000, 1000)
+run(1000, 1000, tokens)
 time.sleep(2)
 
-# 重置
-subprocess.run(["docker", "exec", "seckill-mysql", "mysql", "-uroot", f"-p{MYSQL_PWD}", "seckill", "-e",
-    "UPDATE seckill_goods SET stock=100, version=0 WHERE id=1; DELETE FROM seckill_order WHERE goods_id=1;"],
-    capture_output=True, timeout=10)
-subprocess.run(["docker", "exec", "seckill-redis", "redis-cli", "SET", "seckill:stock:1", "100"],
-    capture_output=True, timeout=5)
-print("stock reset to 100")
-sys.stdout.flush()
+reset()
 
-run(2000, 2000)
+run(2000, 2000, tokens)
 
 print("\nDONE")

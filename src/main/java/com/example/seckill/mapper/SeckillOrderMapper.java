@@ -59,19 +59,37 @@ public interface SeckillOrderMapper {
      *
      * remain_seconds 为什么在 SQL 里算，而不是捞回 Java 再减：
      *   create_time 是 MySQL 写的，NOW() 也是 MySQL 的时钟 —— 两者同源，差值永远准。
-     *   换成 Java 的 LocalDateTime.now() 去减，一旦数据库容器时区和 JVM 不一致
-     *   （本项目就是：MySQL 跑 UTC、JVM 跑东八区），差值直接差 8 小时。
+     *   换成 Java 的 LocalDateTime.now() 去减，用的是 JVM 的时钟，与 MySQL 未必一致；
+     *   一旦两边时区/时钟不同，差值就算错。
      *   「两个时刻的差」只要来自同一个时钟，就与时区无关。
      *
      * GREATEST(0, ...)：已经超时的订单算出负数会让前端显示成 -00:03，掐到 0。
      * CASE WHEN status = 0：只有待支付才需要倒计时，其它状态给 null。
      */
-    @Select("SELECT o.*, g.goods_name, " +
+    /**
+     * 我的订单（分页 + 可选状态筛选）。
+     *
+     * 为什么不用 SELECT o.*：显式列能让覆盖索引生效、且表加列时不会把内部字段漏给前端。
+     * status 可选（null = 全部状态）：前端订单页按 tab 筛选时用，走 idx_goods_status 之外的
+     * idx_user_id_id（user_id 前缀过滤 + id 排序），status 只是附加条件。
+     * LIMIT offset,size：订单再多也不会一次全捞，配合 idx_user_id_id 避免 filesort。
+     */
+    @Select("<script>" +
+            "SELECT o.id, o.order_no, o.user_id, o.goods_id, o.status, " +
+            "o.create_time, o.pay_time, o.close_time, g.goods_name, " +
             "CASE WHEN o.status = 0 THEN GREATEST(0, #{timeout} - TIMESTAMPDIFF(SECOND, o.create_time, NOW())) END AS remain_seconds " +
             "FROM seckill_order o " +
             "LEFT JOIN seckill_goods g ON o.goods_id = g.id " +
-            "WHERE o.user_id = #{userId} ORDER BY o.id DESC")
-    List<SeckillOrder> selectByUserId(@Param("userId") Long userId, @Param("timeout") long timeoutSeconds);
+            "WHERE o.user_id = #{userId} " +
+            "<if test='status != null'> AND o.status = #{status} </if>" +
+            "ORDER BY o.id DESC " +
+            "LIMIT #{offset}, #{pageSize}" +
+            "</script>")
+    List<SeckillOrder> selectByUserId(@Param("userId") Long userId,
+                                      @Param("timeout") long timeoutSeconds,
+                                      @Param("status") Integer status,
+                                      @Param("offset") int offset,
+                                      @Param("pageSize") int pageSize);
 
     // TODO：统计该商品「全部订单人数」
 // 提示：COUNT(DISTINCT user_id) —— 同一用户理论上只有一单（uk_user_goods 保证），

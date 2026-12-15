@@ -3,6 +3,7 @@ package com.example.seckill.config;
 import com.example.seckill.entity.MqFailLog;
 import com.example.seckill.mapper.MqFailLogMapper;
 import jakarta.annotation.PostConstruct;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.core.ReturnedMessage;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
@@ -28,6 +29,7 @@ import org.springframework.stereotype.Component;
  *   死信队列(DLQ)完全救不了这种情况，只能自己写进 mq_fail_log 表再重投。
  *   这就是本类从"只打日志"升级成"落库"的原因。
  */
+@Slf4j
 @Component
 public class MqConfirmCallback implements RabbitTemplate.ConfirmCallback {
 
@@ -58,12 +60,12 @@ public class MqConfirmCallback implements RabbitTemplate.ConfirmCallback {
         String id = correlationData != null ? correlationData.getId() : "无ID";
 
         if (ack) {
-            System.out.println("【confirm】broker 已收到，id=" + id);
+            log.info("【confirm】broker 已收到，id={}", id);
             return;
         }
 
         // ========== broker 没收到 → 消息丢了，必须自己兜底 ==========
-        System.out.println("【confirm】❌ broker 未收到！id=" + id + "，原因=" + cause);
+        log.error("【confirm】broker 未收到！id={}, 原因={}", id, cause);
 
         // ========== 取回"面单"：body / exchange / routingKey ==========
         // CorrelationData 默认只带 id，拿不到消息内容 —— confirm 帧里只有 ack 和 cause。
@@ -89,7 +91,7 @@ public class MqConfirmCallback implements RabbitTemplate.ConfirmCallback {
             // 裸 CorrelationData（或为 null）：协议层不提供任何可重建的信息。
             // 这种记录就算写进表里也重投不了，只能靠 id 人工追溯 —— 属于设计缺陷，应当避免。
             body = "【消息本体不可得，仅记录 correlationId】" + id;
-            System.out.println("【confirm】❌❌ 消息无法重建（发送时未携带面单），只能人工追溯，id=" + id);
+            log.error("【confirm】消息无法重建（发送时未携带面单），只能人工追溯，id={}", id);
         }
 
         MqFailLog failLog = new MqFailLog();
@@ -117,12 +119,11 @@ public class MqConfirmCallback implements RabbitTemplate.ConfirmCallback {
     private void saveFailLog(MqFailLog failLog, String id) {
         try {
             failLogMapper.insert(failLog);
-            System.out.println("【confirm】已写入 mq_fail_log，待重投，id=" + id);
+            log.warn("【confirm】已写入 mq_fail_log，待重投，id={}", id);
         } catch (Exception e) {
             // 双重故障：broker 没收到的同时 DB 也写不进去
-            System.out.println("【confirm】❌❌ 失败消息落库也失败了！需人工介入！" +
-                    " id=" + id + ", body=" + failLog.getMessageBody() + ", 原因=" + e
-                    .getMessage());
+            log.error("【confirm】失败消息落库也失败了！需人工介入！id={}, body={}",
+                    id, failLog.getMessageBody(), e);
         }
     }
 }

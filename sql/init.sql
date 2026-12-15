@@ -51,7 +51,18 @@ CREATE TABLE IF NOT EXISTS seckill_order (
     close_time  DATETIME    DEFAULT NULL,
     PRIMARY KEY (id),
     UNIQUE KEY uk_user_goods (user_id, goods_id),
-    UNIQUE KEY uk_order_no (order_no)
+    UNIQUE KEY uk_order_no (order_no),
+    -- 「我的订单」分页：WHERE user_id=? ORDER BY id DESC LIMIT offset,size
+    -- 单独建 (user_id,id) 而不是复用 uk_user_goods(user_id,goods_id)：
+    -- 后者第二列是 goods_id，排序列 id 不在索引里 → 排序要 filesort；
+    -- (user_id,id) 让过滤和排序都走索引，订单一多差距明显。
+    KEY idx_user_id_id (user_id, id),
+    -- 定时任务每 60s 按 goods_id 做三个 COUNT（occupied / recent / allUsers）。
+    -- goods_id 在 uk_user_goods 里是第二列，当不了最左前缀，必须单独建。
+    -- (goods_id,status) 覆盖 countOccupied 和 countAllUsers，其最左前缀也覆盖纯 goods_id 查询；
+    -- (goods_id,create_time) 覆盖 countRecent 的 5 分钟窗口范围扫描。
+    KEY idx_goods_status (goods_id, status),
+    KEY idx_goods_create_time (goods_id, create_time)
 ) ENGINE = InnoDB COMMENT = '秒杀订单表';
 
 -- ============================================================
@@ -86,6 +97,23 @@ CREATE TABLE IF NOT EXISTS mq_fail_log (
     KEY idx_status_retry (status, retry_count),
     KEY idx_create_time (create_time)
 ) ENGINE = InnoDB COMMENT = 'MQ失败消息表（生产者侧兜底）';
+
+-- ============================================================
+-- 库存补偿流水：按 order_no 幂等锚点
+--   取消订单 / 重复购买回补库存时，DB 与 Redis 两次加库各自幂等：
+--   · db_done 用条件 UPDATE 抢占（同一事务内加 DB 库存）
+--   · Redis 侧在 Lua 里把「INCR + 完成标记」做成原子
+--   为什么单独建表、不在订单表加字段：
+--   重复购买撞 uk_user_goods 那一单根本没落库，订单表无行可标记。
+-- ============================================================
+CREATE TABLE IF NOT EXISTS seckill_compensation (
+    order_no    VARCHAR(32) NOT NULL COMMENT '订单号（幂等锚点）',
+    goods_id    BIGINT      NOT NULL COMMENT '商品ID',
+    db_done     TINYINT     NOT NULL DEFAULT 0 COMMENT 'DB 库存是否已回补：0未补 1已补',
+    create_time DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    update_time DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (order_no)
+) ENGINE = InnoDB COMMENT = '库存补偿流水（按订单号幂等）';
 
 -- 测试数据（秒杀窗口设为长期有效，方便开发调试）
 -- initial_stock 与 stock 同值：这是"从未卖过"的起点

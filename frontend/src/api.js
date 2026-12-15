@@ -29,14 +29,12 @@ export const getGoods = () => axios.get(`${BASE}/goods`)
 export const doSeckill = (goodsId) =>
     axios.post(`${BASE}/redis`, null, { params: { goodsId } })
 
-export const getOrder = (orderNo) =>
-    axios.get(`${BASE}/order`,{params: {orderNo}})
-
 export const getGoodsById = (id) => axios.get(`${BASE}/goods/${id}`)
 
-// 我的订单列表：GET /api/seckill/orders?userId=123
-export const getMyOrders = () =>
-    axios.get(`${BASE}/orders`)
+// 我的订单列表：GET /api/seckill/orders?status=0&page=1&pageSize=20
+// status 不传=全部；page 从 1 起；pageSize 后端限幅 1~50
+export const getMyOrders = (params = {}) =>
+    axios.get(`${BASE}/orders`, { params })
 
 // 支付订单：POST /api/seckill/pay?orderNo=xxx
 export const payOrder = (orderNo) =>

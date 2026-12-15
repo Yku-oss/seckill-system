@@ -56,16 +56,17 @@ docker version && docker compose version
 在项目根目录（Git Bash）执行：
 
 ```bash
-# ① 打 jar（必须，Dockerfile 要 COPY 它）
-JAVA_HOME="/c/Program Files/Java/jdk-21.0.10" mvn clean package -Dmaven.test.skip=true
+# ① 打 jar（必须，Dockerfile 要 COPY 它；会顺带跑 9 条纯 Mockito 单测，不连中间件）
+JAVA_HOME="/c/Program Files/Java/jdk-21.0.10" mvn clean package
 
 # ② 构建前端（必须，nginx 直接挂载 frontend/dist）
 cd frontend && npm run build && cd ..
 
-# ③ 打包上传（排除依赖与无关文件）
+# ③ 打包上传（排除依赖与无关文件；.env 必须排除，线上那份单独维护，本地密钥覆盖上去会连不上已有数据卷）
 tar --exclude='./frontend/node_modules' \
     --exclude='./.git' \
     --exclude='./target/*.original' \
+    --exclude='./.env' \
     -czf /tmp/seckill-deploy.tar.gz .
 
 ls -lh /tmp/seckill-deploy.tar.gz   # 约 60MB（主要是 jar）

@@ -69,4 +69,6 @@ public class MqFailLog {
     public static final String TYPE_CONFIRM_NACK = "CONFIRM_NACK";
     /** 进了 broker 但没路由到队列（returns 触发） */
     public static final String TYPE_RETURN = "RETURN";
+    /** 同步发送就抛异常（建连失败/超时）——confirm/returns 都不会触发，只能发送方自己落库 */
+    public static final String TYPE_SEND_EXCEPTION = "SEND_EXCEPTION";
 }

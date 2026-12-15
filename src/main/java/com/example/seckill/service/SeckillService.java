@@ -13,12 +13,13 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import jakarta.annotation.PostConstruct;
 
 import com.example.seckill.common.Result;
 import com.example.seckill.common.SeckillResult;
+import com.example.seckill.entity.MqFailLog;
 import com.example.seckill.entity.SeckillGoods;
 import com.example.seckill.entity.SeckillOrder;
+import com.example.seckill.mapper.MqFailLogMapper;
 import com.example.seckill.mapper.SeckillGoodsMapper;
 import com.example.seckill.mapper.SeckillOrderMapper;
 
@@ -42,6 +43,8 @@ public class SeckillService {
     private final SeckillGoodsMapper goodsMapper;
     private final SeckillOrderMapper orderMapper;
     private final StringRedisTemplate stringRedisTemplate;
+    private final MqFailLogMapper failLogMapper;
+    private final StockCompensationService stockCompensationService;
 
 
     // ===== 限流参数（从 application.yml 读，压测时可临时调大）=====
@@ -53,20 +56,17 @@ public class SeckillService {
     @Value("${seckill.limit.rate:5}")
     private long limitRate;
 
-    @PostConstruct
-    public void showMapperProxy() {
-        System.out.println(">>> Mapper 真实类型: " + orderMapper.getClass().getName());
-        System.out.println(">>> 实现了接口: " + java.util.Arrays.toString(orderMapper.getClass().getInterfaces()));
+    public SeckillService(SeckillGoodsMapper goodsMapper, SeckillOrderMapper orderMapper,
+                          StringRedisTemplate stringRedisTemplate, RabbitTemplate rabbitTemplate,
+                          MqFailLogMapper failLogMapper,
+                          StockCompensationService stockCompensationService) {
+        this.goodsMapper = goodsMapper;
+        this.orderMapper = orderMapper;
+        this.stringRedisTemplate = stringRedisTemplate;
+        this.rabbitTemplate = rabbitTemplate;
+        this.failLogMapper = failLogMapper;
+        this.stockCompensationService = stockCompensationService;
     }
-
-    //构造器，也就是将所引入的类或接口进行实例化
-        public SeckillService(SeckillGoodsMapper goodsMapper, SeckillOrderMapper orderMapper,
-                      StringRedisTemplate stringRedisTemplate, RabbitTemplate rabbitTemplate) {
-    this.goodsMapper = goodsMapper;
-    this.orderMapper = orderMapper;
-    this.stringRedisTemplate = stringRedisTemplate;
-    this.rabbitTemplate = rabbitTemplate;// ← 新加这行
-}
     // ===== Redis 原子闸门：查时间窗 → 查标记 → 查库存 → 扣减 + 写标记，五步同一个脚本 =====
 //    KEYS[1] = "seckill:stock:{goodsId}"   库存 key
 //    KEYS[2] = "seckill:user:{goodsId}"    用户标记 Hash
@@ -278,29 +278,14 @@ public Result<?> doSeckillByRedis(Long userId, Long goodsId) {
 
 
 
-    // 【数据流动】convertAndSend(交换机, routingKey, 消息, 关联数据)
-    //   · 交换机 = ""（空字符串）= 默认交换机
-    //   · routingKey = 队列名 → 默认交换机按这个名字把消息投进队列
-    //   · CorrelationData = 给消息贴"身份证"，confirm 回调时靠它认出是哪条消息
-    // 注意：加 CorrelationData 必须用 4 参版（显式写出交换机和 routingKey），
-    //       不能用 convertAndSend(队列名, 消息) 这种 2 参简化写法（会重载歧义）
-    rabbitTemplate.convertAndSend(
-            "",                                        // 默认交换机
-            RabbitMQConfig.SECKILL_ORDER_QUEUE,        // routingKey = 队列名
-            body,
-            new SeckillCorrelationData(orderNo + ":order", body,
-                    "", RabbitMQConfig.SECKILL_ORDER_QUEUE));
-
-    // 同时发一条【延迟消息】：30 分钟后若仍未支付，自动取消订单 + 回补库存
-    // 注意：发到【延迟交换机】，不是队列！消息靠 routingKey 路由进延迟队列，
-    //       在延迟队列里躺够 TTL(30分钟)，过期变死信，最终到达超时处理队列
-    rabbitTemplate.convertAndSend(
-            OrderTimeoutMQConfig.SECKILL_DELAY_EXCHANGE,
+    // 订单消息（异步落单）+ 延迟消息（30 分钟后超时取消）两条都走 sendWithFallback：
+    // 同步发送抛异常时不往外抛，而是落 mq_fail_log 由重投任务补发。
+    // 这样 DB 事务正常提交、Redis 预减保持不变，订单靠重投最终落库，三处数据一致。
+    sendWithFallback("", RabbitMQConfig.SECKILL_ORDER_QUEUE,
+            body, orderNo + ":order");
+    sendWithFallback(OrderTimeoutMQConfig.SECKILL_DELAY_EXCHANGE,
             OrderTimeoutMQConfig.SECKILL_ORDER_DELAY_ROUTING_KEY,
-            body,
-            new SeckillCorrelationData(orderNo + ":delay", body,
-                    OrderTimeoutMQConfig.SECKILL_DELAY_EXCHANGE,
-                    OrderTimeoutMQConfig.SECKILL_ORDER_DELAY_ROUTING_KEY));
+            body, orderNo + ":delay");
 
     long t4 = System.currentTimeMillis();
     log.info("耗时拆解: Redis={}ms, DB={}ms, MQ={}ms, 总={}ms",
@@ -308,6 +293,63 @@ public Result<?> doSeckillByRedis(Long userId, Long goodsId) {
 
     return Result.success(new SeckillResult(orderNo, "抢购成功，订单处理中"));
 }
+
+    /**
+     * 发 MQ 消息，同步发送异常时落 mq_fail_log 兜底（B1 / K6 缺口修复）
+     *
+     * ========== 为什么 catch 住不往外抛 ==========
+     *   本方法运行在 @Transactional 里。如果 convertAndSend 抛异常还往外抛，
+     *   DB 扣减会回滚，但 Redis 预减和一人一单标记【不受 Spring 事务管】——
+     *   结果就是 DB 没扣、Redis 少了 1 件、标记还在、没有消息，钱货两空且系统无感。
+     *
+     *   正确做法：异常时【不回滚、不撤回】，把失败消息连同完整面单落进 mq_fail_log，
+     *   由 MqFailRetryTask 每 60s 补发。这样：
+     *     · DB 库存：正常提交（已扣 1）
+     *     · Redis 库存 + 标记：保持预减状态
+     *     · 订单：重投成功后消费者异步落库
+     *   三处最终一致。confirm/returns 回调覆盖不到「建连就抛异常」这段（K6），
+     *   所以必须在发送方自己落库。
+     *
+     * ⚠️ 为什么不能像 DB 扣减失败那样 rollbackSeckill：
+     *   撤回会删标记 + 库存 +1，但消息仍会通过重投落单 → 库存多出来一件（超卖）。
+     *
+     * @param exchange    交换机（"" = 默认交换机）
+     * @param routingKey  路由键（默认交换机下=队列名）
+     * @param body        消息体 "userId:goodsId:orderNo"
+     * @param id          CorrelationData 身份证，用于日志和重投定位
+     */
+    private void sendWithFallback(String exchange, String routingKey, String body, String id) {
+        try {
+            // 4 参版：显式写交换机和 routingKey，不能用 2 参简化写法（重载歧义）
+            rabbitTemplate.convertAndSend(exchange, routingKey, body,
+                    new SeckillCorrelationData(id, body, exchange, routingKey));
+        } catch (Exception e) {
+            // 同步发送就失败（建连超时/ broker 宕机）——confirm/returns 都不会触发，
+            // 只能在这里落库，交给 MqFailRetryTask 重投。绝不能让异常冒出去触发 DB 回滚。
+            log.error("【MQ 同步发送失败】已落 mq_fail_log 待重投，id={}, exchange={}, routingKey={}, body={}",
+                    id, exchange, routingKey, body, e);
+            recordSendFailure(id, exchange, routingKey, body, e);
+        }
+    }
+
+    /** 落库失败消息；落库本身失败也不能抛出（否则又触发 DB 回滚），只剩日志 + 对账兜底 */
+    private void recordSendFailure(String id, String exchange, String routingKey, String body, Exception e) {
+        try {
+            MqFailLog failLog = new MqFailLog();
+            failLog.setCorrelationId(id);
+            failLog.setExchangeName(exchange);
+            failLog.setRoutingKey(routingKey);
+            failLog.setMessageBody(body);
+            failLog.setFailType(MqFailLog.TYPE_SEND_EXCEPTION);
+            failLog.setFailReason(e.getClass().getSimpleName() + ": " + e.getMessage());
+            failLog.setRetryCount(0);
+            failLog.setStatus(MqFailLog.STATUS_PENDING);
+            failLogMapper.insert(failLog);
+        } catch (Exception dbEx) {
+            // 最坏情况：MQ 挂了、DB 也写不进 —— 双重故障，只能靠日志告警 + 对账
+            log.error("【MQ 失败落库也失败】需人工介入，id={}, body={}", id, body, dbEx);
+        }
+    }
 
     /**
      * 撤回一次秒杀：删标记 + 库存 +1，两步在同一个 Lua 里做完
@@ -358,8 +400,9 @@ public Result<?> doSeckillByRedis(Long userId, Long goodsId) {
         }
         // 3. 取消成功 → 把库存加回去（DB + Redis 两边都要补！）
         //    只补 DB 不补 Redis → Redis 仍显示售罄 → 商品再也卖不出去（少卖）
-        goodsMapper.addStock(order.getGoodsId());
-        addStockToRedis(order.getGoodsId());
+        //    走可重入单元：与超时取消共用 orderNo 幂等锚点，
+        //    避免「手动取消后延迟消息又到」时重复补库存（I1）。
+        stockCompensationService.compensate(orderNo, order.getGoodsId());
         return Result.success("取消成功");
     }
         // 消息队列（保留给 /mq/test 接口做连通性测试）
@@ -413,17 +456,22 @@ public Result<?> doSeckillByRedis(Long userId, Long goodsId) {
      * 这里只负责把超时时长传下去。
      *
      * 为什么不让 Java 算：
-     *   MySQL 容器的时区（UTC）和 JVM（东八区）不一致时，
-     *   create_time 与 LocalDateTime.now() 直接相减会差整整 8 小时。
-     *   让 NOW() 和 create_time 都出自 MySQL，差值就与时区无关。
+     *   NOW() 和 create_time 都出自 MySQL，是同一个时钟的两个时刻，
+     *   两者相减不受时区配置影响；若混进 Java 的 LocalDateTime.now()，
+     *   它的时钟与 MySQL 不一致，跨时区部署时差值就会算错。
+     *   核心原则：算时间差，让两个时刻同源，而不是各自换算时区。
      *
      * 注意：这里给的是「算给人看」的剩余秒数，不是「判定过期」。
      *   真正取消订单的是延迟队列（TTL + 死信），前端倒计时归零只代表该刷新页面了，
      *   不代表订单已经取消 —— 所以前端归零后要重新拉接口，看后端状态。
      */
-    public Result<?> queryMyOrders(Long userId) {
+    public Result<?> queryMyOrders(Long userId, Integer status, int page, int pageSize) {
+        // 分页参数兜底：page 从 1 起、pageSize 限 1~50，防止前端传 0 或超大值把库拖垮
+        int safePage = Math.max(page, 1);
+        int safeSize = Math.min(Math.max(pageSize, 1), 50);
+        int offset = (safePage - 1) * safeSize;
         long timeoutSeconds = OrderTimeoutMQConfig.ORDER_TIMEOUT_MS / 1000;
-        List<SeckillOrder> orders = orderMapper.selectByUserId(userId, timeoutSeconds);
+        List<SeckillOrder> orders = orderMapper.selectByUserId(userId, timeoutSeconds, status, offset, safeSize);
         return Result.success(orders);
     }
 

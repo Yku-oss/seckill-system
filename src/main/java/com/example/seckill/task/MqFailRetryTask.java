@@ -3,6 +3,7 @@ package com.example.seckill.task;
 import com.example.seckill.config.SeckillCorrelationData;
 import com.example.seckill.entity.MqFailLog;
 import com.example.seckill.mapper.MqFailLogMapper;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -31,6 +32,7 @@ import java.util.List;
  *   3. 有最大重投次数，防止"永远投不成功"的消息无限循环（毒消息）
  *   4. 单批限量，避免一次捞出几万条把内存/连接打爆
  */
+@Slf4j
 @Component
 public class MqFailRetryTask {
 
@@ -61,7 +63,7 @@ public class MqFailRetryTask {
             pendingList = failLogMapper.selectPending(MAX_RETRY, BATCH_SIZE);
         } catch (Exception e) {
             // DB 挂了：本轮放弃，等下一轮。绝不能让异常把调度线程干掉
-            System.out.println("【重投任务】查询待重投消息失败：" + e.getMessage());
+            log.error("【重投任务】查询待重投消息失败", e);
             return;
         }
 
@@ -69,15 +71,15 @@ public class MqFailRetryTask {
             return;   // 没有待重投的，静默返回（不要刷日志）
         }
 
-        System.out.println("【重投任务】本轮待重投 " + pendingList.size() + " 条");
+        log.info("【重投任务】本轮待重投 {} 条", pendingList.size());
 
-        for (MqFailLog log : pendingList) {
+        for (MqFailLog item : pendingList) {
             try {
-                doRetry(log);
+                doRetry(item);
             } catch (Exception e) {
                 // 单条重投失败：记录，继续处理下一条
-                System.out.println("【重投任务】重投失败，id=" + log.getId() + "，原因=" + e.getMessage());
-                safeMarkRetryFailed(log.getId());
+                log.warn("【重投任务】重投失败，id={}", item.getId(), e);
+                safeMarkRetryFailed(item.getId());
             }
         }
     }
@@ -91,21 +93,21 @@ public class MqFailRetryTask {
      *   所以这里的"成功"准确说是"已重投"，broker 是否收下要看下一次 confirm 回调。
      *   后续消费失败会走原有的重试 + 死信链路，那时归 DLQ 管。
      */
-    private void doRetry(MqFailLog log) {
+    private void doRetry(MqFailLog item) {
         // 逻辑是 :  先进行判断路由是否为空，因为在丢掉的过程中信息遗失
         // 如果 为空 就得进行人工补偿，记录id，然后将其放入表中进行持久化，不为空就进行下一部分
         // 依旧是将其拆分，进行重新发送,发送完后再进行回馈，方便判断
-        String routingKey = log.getRoutingKey();
-        Object messageBody = log.getMessageBody();
-        String exchangeName = log.getExchangeName();
+        String routingKey = item.getRoutingKey();
+        Object messageBody = item.getMessageBody();
+        String exchangeName = item.getExchangeName();
         // 创建一个对象，一起发送，防止第二次重试的时候丢掉信息
         SeckillCorrelationData cd = new SeckillCorrelationData(
-                log.getCorrelationId(), log.getMessageBody(), exchangeName, routingKey);
+                item.getCorrelationId(), item.getMessageBody(), exchangeName, routingKey);
 
 
         if (routingKey == null || routingKey.isBlank()) {
-            System.out.println("【重投任务】id=" + log.getId() + " 缺 routingKey，无法重投，转人工");
-            safeMarkRetryFailed(log.getId());
+            log.warn("【重投任务】id={} 缺 routingKey，无法重投，转人工", item.getId());
+            safeMarkRetryFailed(item.getId());
             return;
         }
         // 注意的是交换机是空的或者说是无字符的都是为默认
@@ -118,11 +120,11 @@ public class MqFailRetryTask {
             rabbitTemplate.convertAndSend(exchangeName, routingKey, messageBody,cd);
         }
 
-        failLogMapper.markSuccess(log.getId());
+        failLogMapper.markSuccess(item.getId());
 
-        System.out.println("【重投任务】✅ 已重投，id=" + log.getId()
-                + "，交换机=" + (exchangeName == null || exchangeName.isBlank() ? "默认" : exchangeName)
-                + "，路由=" + routingKey + "，信息=" + messageBody);
+        log.info("【重投任务】已重投，id={}, 交换机={}, 路由={}, 信息={}", item.getId(),
+                (exchangeName == null || exchangeName.isBlank() ? "默认" : exchangeName),
+                routingKey, messageBody);
     }
 
     /** 标记重投失败（再包一层 try-catch，防止 DB 又挂了把循环打断） */
@@ -130,7 +132,7 @@ public class MqFailRetryTask {
         try {
             failLogMapper.markRetryFailed(id, MqFailRetryTask.MAX_RETRY);
         } catch (Exception e) {
-            System.out.println("【重投任务】标记失败状态也失败了，id=" + id + "，原因=" + e.getMessage());
+            log.error("【重投任务】标记失败状态也失败了，id={}", id, e);
         }
     }
 }

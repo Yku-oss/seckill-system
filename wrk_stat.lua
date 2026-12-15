@@ -1,27 +1,30 @@
 -- wrk 压测脚本：统计业务返回码分布（200成功 / 400售罄 / 429限流）
+-- JWT 上线后每个请求要带 token；前置：python stress_token.py 2000
 -- 用法：wrk -t2 -c100 -d10s -s wrk_stat.lua http://127.0.0.1
 
-local seedfile = io.open("/dev/urandom", "rb")
-if seedfile then
-    local s = seedfile:read(8)
-    seedfile:close()
-    local seed = 0
-    for i = 1, 8 do
-        seed = seed * 256 + string.byte(s, i)
-    end
-    math.randomseed(seed % 1000000000)
-else
-    math.randomseed(os.time())
+local tokens = {}
+local f = io.open("stress_tokens.txt", "r")
+if not f then
+    error("找不到 stress_tokens.txt，请先运行：python stress_token.py 2000")
 end
+for line in f:lines() do
+    local t = line:match("^%s*(.-)%s*$")
+    if t ~= "" then tokens[#tokens + 1] = t end
+end
+f:close()
+if #tokens == 0 then error("stress_tokens.txt 是空的") end
 
+local cursor = 0
 local stats = { c200 = 0, c400 = 0, c429 = 0, other = 0 }
 
 request = function()
-    local uid = math.random(10000000, 99999999)
-    local body = "userId=" .. uid .. "&goodsId=1"
+    cursor = cursor + 1
+    local token = tokens[((cursor - 1) % #tokens) + 1]
+    local body = "goodsId=1"
     return wrk.format("POST", "/api/seckill/redis", {
         ["Content-Type"] = "application/x-www-form-urlencoded",
-        ["Content-Length"] = tostring(#body)
+        ["Content-Length"] = tostring(#body),
+        ["Authorization"] = "Bearer " .. token
     }, body)
 end
 

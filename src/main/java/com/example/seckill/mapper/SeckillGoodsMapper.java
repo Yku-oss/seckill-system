@@ -38,23 +38,6 @@ public interface SeckillGoodsMapper {
             "WHERE id = #{id} AND stock > 0")
     int deductStock(@Param("id") Long id);
 
-    /**
-     * 乐观锁版本扣减（带版本校验，防 ABA 场景下的覆盖）：
-     * 版本不匹配 → 返回 0，重试或失败。
-     */
-    @Update("UPDATE seckill_goods SET stock = stock - 1, version = version + 1 " +
-            "WHERE id = #{id} AND stock > 0 AND version = #{version}")
-    int deductStockByVersion(@Param("id") Long id, @Param("version") Integer version);
-
-    /**
-     * 【反面教材 / 保留用于演示超卖 bug】
-     * 少了 AND stock > 0 兜底 → 并发下会扣成负数（超卖）。
-     * 仅用于对比演示，业务代码禁止调用。
-     */
-    @Update("UPDATE seckill_goods SET stock = stock - 1, version = version + 1 " +
-            "WHERE id = #{id}")
-    int deductStockBug(@Param("id") Long id);
-
     @Update("UPDATE seckill_goods SET stock = stock + 1 WHERE id = #{id}")
     int addStock(@Param("id") Long id);
 

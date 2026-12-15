@@ -14,17 +14,12 @@
     3. 校验 5 项关键指标，输出 PASS / FAIL
 
 ────────────────────────────────────────────────────────────
-⚠️ 关于限流：项目的令牌桶默认 capacity=10、rate=5（见 application.yml），
-   所以高并发下大部分请求会被 429 拦下，这是【设计如此】。
-   如果想压到「防超卖」那一层（让请求真正打到库存扣减），
-   先临时把 application.yml 的限流参数调大再重启应用：
+⚠️ 关于鉴权：JWT 上线后 userId 从 token 里解出，脚本会先批量注册/登录
+   （stress_00001...）拿到 token，每个请求轮换一个，绕过「一人一单」
+   来压真实的库存扣减链路。首次运行注册较慢，之后命中 .stress_tokens.json 缓存。
 
-       seckill:
-         limit:
-           capacity: 100000
-           rate: 100000
-
-   然后：python test_concurrent.py 200 50
+⚠️ 关于限流：本机 application.yml 是 capacity=10000 / rate=100（压测档），
+   高并发下基本不会 429。线上 cloud profile 是 100 / 20，会更早限流。
 ────────────────────────────────────────────────────────────
 """
 import subprocess
@@ -34,6 +29,8 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 import requests
+
+from stress_token import get_tokens
 
 # ==================== 配置 ====================
 BASE = "http://localhost:8081/api/seckill"
@@ -72,15 +69,17 @@ def reset_env():
     mysql(f"UPDATE seckill_goods SET stock={stock_init} WHERE id={GOODS_ID};")
     mysql("DELETE FROM seckill_order;")
     redis("SET", f"seckill:stock:{GOODS_ID}", str(stock_init))
-    redis("DEL", "seckill:limit:all")      # 清空令牌桶
+    redis("DEL", f"seckill:user:{GOODS_ID}")   # 清一人一单标记：token 池用户固定，不清则重跑全被拦
+    redis("DEL", "seckill:limit:all")          # 清空令牌桶
 
 
 def hit(i):
-    """一次抢购请求"""
+    """一次抢购请求：i 是请求序号，据此轮换 token（userId 从 token 解出）"""
     try:
         r = requests.post(
             f"{BASE}/{ENDPOINT}",
-            params={"userId": i, "goodsId": GOODS_ID},
+            params={"goodsId": GOODS_ID},
+            headers={"Authorization": f"Bearer {TOKENS[i % len(TOKENS)]}"},
             timeout=10,
         )
         body = r.json()
@@ -90,6 +89,9 @@ def hit(i):
 
 
 # ==================== 主流程 ====================
+# JWT 之后每个请求要带 token；按并发数备齐，保证每单来自不同用户
+TOKENS = get_tokens(concurrency)
+
 print("=" * 62)
 print(f"秒杀并发压测   接口=/{ENDPOINT}   并发={concurrency}   初始库存={stock_init}")
 print("=" * 62)

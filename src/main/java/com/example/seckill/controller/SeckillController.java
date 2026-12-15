@@ -31,12 +31,8 @@ public class SeckillController {
         return seckillService.doSeckillByRedis(userId, goodsId);
     }
 
-    // MQ 测试接口：发一条消息到队列，验证消费者是否收到
-    @PostMapping("/mq/test")
-    public Result<?> mqTest(@RequestParam String msg) {
-        seckillService.sendOrderMessage(msg);
-        return Result.success("消息已发送: " + msg);
-    }
+    // ⚠️ MQ 测试接口已迁到 MqTestController（@Profile("!cloud")）
+    // 原因：它可直接伪造订单消息灌进业务队列，公网环境必须关闭；本地开发仍可用。
 
     @GetMapping("/goods")
     public Result<?> listGoods(){
@@ -49,11 +45,16 @@ public class SeckillController {
         return seckillService.queryOrderByNo(orderNo, userId);
     }
 
-    // 我的订单列表：订单页用，按 userId 查全部订单（含商品名、待支付剩余秒数）
+    // 我的订单列表：订单页用，支持按状态筛选 + 分页（含商品名、待支付剩余秒数）
+    // status 可选：0待支付 1已支付 2已取消 3已关闭；不传=全部
+    // page 从 1 起，pageSize 默认 20（Service 层限幅 1~50）
     @GetMapping("/orders")
-    public Result<?> myorders(HttpServletRequest request) {
+    public Result<?> myorders(HttpServletRequest request,
+                              @RequestParam(required = false) Integer status,
+                              @RequestParam(defaultValue = "1") int page,
+                              @RequestParam(defaultValue = "20") int pageSize) {
         Long userId  =  (Long)request.getAttribute("userId");
-        return seckillService.queryMyOrders(userId);
+        return seckillService.queryMyOrders(userId, status, page, pageSize);
     }
     @GetMapping("/goods/{id}")                      // 填路径（带 {id}）
     public Result<?> getGoodsById(@PathVariable("id") Long id) {   // 填注解

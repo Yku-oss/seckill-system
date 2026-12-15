@@ -4,6 +4,7 @@ import com.example.seckill.entity.SeckillGoods;
 import com.example.seckill.entity.SeckillOrder;
 import com.example.seckill.mapper.SeckillOrderMapper;
 import com.example.seckill.mapper.SeckillGoodsMapper;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
@@ -19,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 // 所以就是预热商品
 
 
+@Slf4j
 @Component
 public class StockPreheatRunner implements CommandLineRunner {
 
@@ -50,7 +52,7 @@ public class StockPreheatRunner implements CommandLineRunner {
             String value = String.valueOf(goods.getStock());
 
             redisTemplate.opsForValue().set(key, value);
-            System.out.println("【库存预热】" + key + " = " + value);
+            log.info("【库存预热】{} = {}", key, value);
         }
         // 3. 标记重建：从订单表把「谁抢过」写回 Redis
         //    List<SeckillOrder> 里每个元素是一「行」订单（一个对象含三列），
@@ -79,9 +81,9 @@ public class StockPreheatRunner implements CommandLineRunner {
                 stringRedisTemplate.delete(userKey);   // 活动结束超过缓冲期，一人一单已无意义，清掉
             }
         }
-        System.out.println("【时间预热】完成，共写入 " + goodsList.size() + " 个商品的时间窗");
-        System.out.println("【标记重建】完成，共重建 " + orders.size() + " 个标记");
-        System.out.println("【库存预热】完成，共预热 " + goodsList.size() + " 个商品");
+        log.info("【时间预热】完成，共写入 {} 个商品的时间窗", goodsList.size());
+        log.info("【标记重建】完成，共重建 {} 个标记", orders.size());
+        log.info("【库存预热】完成，共预热 {} 个商品", goodsList.size());
     }
 
 

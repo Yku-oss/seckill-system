@@ -1,54 +1,89 @@
 // ============================================================
 // 秒杀项目 · 接口速查表
-// 用法：在 IDEA 里点每个请求左上角的绿色箭头即可发送（IDEA 自带 HTTP Client）
+// 用法：在 IDEA 里点每个请求左上角的绿色箭头即可发送
 //      执行结果会开在下方 Run 窗口，能看到 HTTP 状态码和响应 JSON
+//
+// ⚠️ JWT 上线后，除注册/登录/商品查询外，所有接口都要带 Authorization 头。
+//    正确顺序：先点【1 注册】→【2 登录】，登录请求会自动把 token 存进全局变量，
+//    后续请求通过 {{token}} 自动带上，不用手动复制。
 // ============================================================
 
 @host = http://localhost:8081
 
+### 1. 注册（只需执行一次；用户名已存在会返回 400）
+POST {{host}}/api/user/register
+Content-Type: application/json
 
-### 1. 查商品列表（确认库存还有多少）
+{
+  "username": "alice",
+  "password": "password123",
+  "email": "alice@example.com",
+  "phone": "13800000000"
+}
+
+### 2. 登录（点完这条会自动设置 {{token}}，后面的请求直接用）
+POST {{host}}/api/user/login
+Content-Type: application/json
+
+{
+  "username": "alice",
+  "password": "password123"
+}
+
+> {%
+    client.global.set("token", response.body.data);
+%}
+
+### 3. 查商品列表（游客可看，不需要 token）
 GET {{host}}/api/seckill/goods
 
-
-### 2. 查单个商品
+### 4. 查单个商品（游客可看，不需要 token）
 GET {{host}}/api/seckill/goods/1
 
+### 5. 【重点】秒杀 —— 唯一入口
+# ⚠️ 不再传 userId！服务端从 token 里解出 userId，手传的会被忽略。
+# 同一个用户第二次会被「一人一单」拦掉，想再看耗时日志就换账号。
+POST {{host}}/api/seckill/redis?goodsId=1
+Authorization: Bearer {{token}}
 
-### 3. 【重点】秒杀 —— Redis + Lua 版
-# 你的「耗时拆解」日志只在这个接口里，看日志就发它
-# ⚠️ 每次换一个 userId！同一个用户第二次会被「一人一单」拦掉，看不到耗时日志
-POST {{host}}/api/seckill/redis?userId=20001&goodsId=1
+### 6. 我的订单（userId 来自 token，不能查别人）
+GET {{host}}/api/seckill/orders
+Authorization: Bearer {{token}}
 
-
-### 4. 支付订单
-# orderNo 用第 3 步响应里返回的那串 32 位字符，复制过来替换下面的 xxx
-POST {{host}}/api/seckill/pay?orderNo=xxx
-
-
-### 5. 按订单号查订单（看 MQ 异步落单有没有成功）
+### 7. 按订单号查订单（看 MQ 异步落单有没有成功；查别人的单返回 404）
 GET {{host}}/api/seckill/order?orderNo=xxx
+Authorization: Bearer {{token}}
 
+### 8. 支付订单（orderNo 用第 5 步响应里那串 32 位字符）
+POST {{host}}/api/seckill/pay?orderNo=xxx
+Authorization: Bearer {{token}}
 
-### 6. MQ 发消息测试
-POST {{host}}/api/seckill/mq/test?msg=hello
+### 9. 主动取消（DB + Redis 双回补；取消后库存释放，但同一商品不能再抢）
+POST {{host}}/api/seckill/cancel?orderNo=xxx
+Authorization: Bearer {{token}}
 
+### 10. MQ 发消息测试【演示接口】
+# ⚠️ 会往真实业务队列塞消息。msg 必须是 "userId:goodsId:orderNo" 三段格式，
+#    发 hello 这种字符串会让消费者解析越界 → 重试 3 次 → 灌进死信队列。
+POST {{host}}/api/seckill/mq/test?msg=8888:1:test123
+Authorization: Bearer {{token}}
 
-### 7. 分布式锁 —— BUG 版（超卖 / 锁失效）
+### 11. 分布式锁 —— BUG 版（超卖 / 锁失效）【演示接口，内含 5 秒 sleep】
 GET {{host}}/api/lock/bug
+Authorization: Bearer {{token}}
 
-
-### 8. 分布式锁 —— 修复版（Lua 校验持有者）
+### 12. 分布式锁 —— 修复版（Lua 校验持有者）【演示接口，内含 5 秒 sleep】
 GET {{host}}/api/lock/fix
+Authorization: Bearer {{token}}
 
-
-### 9. 重置锁演示用的库存
+### 13. 重置锁演示用的库存【演示接口】
 GET {{host}}/api/lock/reset
+Authorization: Bearer {{token}}
 
-
-### 10. 手写锁 fix
+### 14. 手写锁 fix【演示接口，内含 sleep】
 GET {{host}}/api/mylock/fix
+Authorization: Bearer {{token}}
 
-
-### 11. Redisson 锁
+### 15. Redisson 锁【演示接口，内含 sleep】
 GET {{host}}/api/mylock/redisson
+Authorization: Bearer {{token}}

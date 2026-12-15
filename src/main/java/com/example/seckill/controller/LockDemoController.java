@@ -1,6 +1,6 @@
 package com.example.seckill.controller;
 
-import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Profile;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.web.bind.annotation.*;
@@ -18,15 +18,24 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * 锁过期 3 秒，业务执行 5 秒（故意超过过期时间）
  */
+/**
+ * ⚠️ 教学 demo 接口：内含 Thread.sleep(5s) 占 Tomcat 线程、/reset 会删 key。
+ * 用 @Profile("!cloud") 隔离——线上 cloud profile 不注册此类，公网请求直接 404；
+ * 本地默认 profile（无 active）照常可用，不影响锁实验演示。
+ */
 @RestController
+@Profile("!cloud")
 @RequestMapping("/api/lock")
 public class LockDemoController {
 
-    @Autowired
-    private StringRedisTemplate redis;
+    private final StringRedisTemplate redis;
 
     private static final long LOCK_EXPIRE = 3;
     private static final long BUSINESS_TIME = 5000;
+
+    public LockDemoController(StringRedisTemplate redis) {
+        this.redis = redis;
+    }
 
     // ===== BUG 版 =====
     private static final String BUG_LOCK_KEY = "demo:lock:bug";

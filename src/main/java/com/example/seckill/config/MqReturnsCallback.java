@@ -3,6 +3,7 @@ package com.example.seckill.config;
 import com.example.seckill.entity.MqFailLog;
 import com.example.seckill.mapper.MqFailLogMapper;
 import jakarta.annotation.PostConstruct;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.core.ReturnedMessage;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.stereotype.Component;
@@ -38,6 +39,7 @@ import org.springframework.stereotype.Component;
  *     · 死信队列里也没有它 → 没有（DLQ 只管"已进队列但消费失败"的消息）
  *   同样只能靠 mq_fail_log 表兜底重投。
  */
+@Slf4j
 @Component
 public class MqReturnsCallback implements RabbitTemplate.ReturnsCallback {
 
@@ -71,12 +73,8 @@ public class MqReturnsCallback implements RabbitTemplate.ReturnsCallback {
     public void returnedMessage(ReturnedMessage returned) {
         String body = new String(returned.getMessage().getBody());
 
-        System.out.println("【returns】❌ 消息路由失败，没能进队列！");
-        System.out.println("          exchange   = " + returned.getExchange());
-        System.out.println("          routingKey = " + returned.getRoutingKey());
-        System.out.println("          replyCode  = " + returned.getReplyCode());
-        System.out.println("          replyText  = " + returned.getReplyText());
-        System.out.println("          body       = " + body);
+        log.error("【returns】消息路由失败，没能进队列！exchange={}, routingKey={}, replyCode={}, replyText={}, body={}",
+                returned.getExchange(), returned.getRoutingKey(), returned.getReplyCode(), returned.getReplyText(), body);
 
         // ========== 落库：消息已不在 RabbitMQ 里，必须自己存下来重投 ==========
         // 注意：returns 回调【不带 CorrelationData】，
@@ -92,12 +90,11 @@ public class MqReturnsCallback implements RabbitTemplate.ReturnsCallback {
 
         try {
             failLogMapper.insert(failLog);
-            System.out.println("【returns】已写入 mq_fail_log（id=" + failLog.getId() + "），待重投");
+            log.warn("【returns】已写入 mq_fail_log（id={}），待重投", failLog.getId());
         } catch (Exception e) {
             // 运行在 AMQP 线程上，绝不能让它抛出去
-            System.out.println("【returns】❌❌ 失败消息落库也失败了！需人工介入！" +
-                    " routingKey=" + returned.getRoutingKey() + ", body=" + body +
-                    ", 原因=" + e.getMessage());
+            log.error("【returns】失败消息落库也失败了！需人工介入！routingKey={}, body={}",
+                    returned.getRoutingKey(), body, e);
         }
 
         // ⚠️ 生产环境还应该在这里做：

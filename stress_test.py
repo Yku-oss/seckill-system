@@ -10,6 +10,8 @@ import sys
 import os
 from pathlib import Path
 
+from stress_token import get_tokens
+
 
 def _load_mysql_pwd():
     """从项目根的 .env 读密码，避免把凭据写死在脚本里。"""
@@ -38,24 +40,36 @@ def reset_stock():
     ]
     try:
         subprocess.run(cmd, capture_output=True, timeout=10)
-        # 清 Redis 库存
+        # 清 Redis 库存 + 一人一单标记 + 令牌桶
+        # 标记不清的话 token 池里同一批用户第二轮起全是「已抢过」，压不到库存扣减
         subprocess.run(["docker", "exec", "seckill-redis", "redis-cli",
                         "SET", f"seckill:stock:{GOODS_ID}", str(INITIAL_STOCK)],
                        capture_output=True, timeout=5)
-        print(f"[重置] 库存={INITIAL_STOCK}，订单清空，Redis 重置")
+        subprocess.run(["docker", "exec", "seckill-redis", "redis-cli",
+                        "DEL", f"seckill:user:{GOODS_ID}"],
+                       capture_output=True, timeout=5)
+        subprocess.run(["docker", "exec", "seckill-redis", "redis-cli",
+                        "DEL", "seckill:limit:all"],
+                       capture_output=True, timeout=5)
+        print(f"[重置] 库存={INITIAL_STOCK}，订单清空，Redis 库存/标记/令牌桶已重置")
     except Exception as e:
         print(f"[重置失败] {e}")
 
 
-def stress_test(concurrency, total):
+def stress_test(concurrency, total, tokens):
     results = []
     lock = threading.Lock()
     done = [0]
 
-    def worker(uid):
+    def worker(i):
+        # JWT 之后 userId 从 token 里解出，请求参数里不再传 userId。
+        # 用请求序号轮换 token，模拟不同用户，避免全被「一人一单」挡在门外。
         try:
+            token = tokens[i % len(tokens)]
             start = time.time()
-            resp = requests.post(URL, data={"userId": uid, "goodsId": GOODS_ID}, timeout=15)
+            resp = requests.post(
+                URL, data={"goodsId": GOODS_ID},
+                headers={"Authorization": f"Bearer {token}"}, timeout=15)
             elapsed = time.time() - start
             code = resp.status_code
             # 尝试解析业务 code
@@ -75,7 +89,7 @@ def stress_test(concurrency, total):
     for i in range(total):
         while len(threads) - done[0] >= concurrency:
             time.sleep(0.002)
-        t = threading.Thread(target=worker, args=(i + 10000,))
+        t = threading.Thread(target=worker, args=(i,))
         threads.append(t)
         t.start()
     for t in threads:
@@ -125,12 +139,15 @@ if __name__ == "__main__":
         (2000, 2000),
     ]
 
-    print("\n🚀 秒杀压测开始（库存=100，令牌桶 capacity=10 rate=5）\n")
+    # 一次性准备足额 token：每个请求轮换一个，模拟不同用户绕过一人一单。
+    # 取最大 total，保证四轮压测都够用；缓存命中时几乎瞬时返回。
+    tokens = get_tokens(max(total for _, total in levels))
+    print(f"\n🚀 秒杀压测开始（库存=100，已备 {len(tokens)} 个用户 token）\n")
 
     for conc, total in levels:
         reset_stock()
         time.sleep(1)
-        stress_test(conc, total)
+        stress_test(conc, total, tokens)
         time.sleep(2)
 
     print("\n✅ 压测完成。把上面的 QPS / P95 / 成功率写进简历。")

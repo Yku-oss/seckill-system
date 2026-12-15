@@ -2,16 +2,13 @@ package com.example.seckill.consumer;
 
 import com.example.seckill.config.RabbitMQConfig;
 import com.example.seckill.entity.SeckillOrder;
-import com.example.seckill.mapper.SeckillGoodsMapper;
-import com.example.seckill.service.SeckillService;
 import com.example.seckill.mapper.SeckillOrderMapper;
+import com.example.seckill.service.StockCompensationService;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 import lombok.extern.slf4j.Slf4j;
-import java.util.concurrent.TimeUnit;
 
 
 /**
@@ -25,20 +22,15 @@ import java.util.concurrent.TimeUnit;
 public class OrderConsumer {
 
     private final SeckillOrderMapper orderMapper;
-    private final SeckillGoodsMapper goodsMapper;
-    private final SeckillService seckillService;
-    private final StringRedisTemplate redisTemplate;
+    private final StockCompensationService stockCompensationService;
 
     @Value("${seckill.mq.fail-test:false}")
     private boolean failTest;
 
-
-    public OrderConsumer(SeckillOrderMapper orderMapper, SeckillGoodsMapper goodsMapper,
-                         SeckillService seckillService, StringRedisTemplate redisTemplate) {
+    public OrderConsumer(SeckillOrderMapper orderMapper,
+                         StockCompensationService stockCompensationService) {
         this.orderMapper = orderMapper;
-        this.goodsMapper = goodsMapper;
-        this.seckillService = seckillService;
-        this.redisTemplate = redisTemplate;
+        this.stockCompensationService = stockCompensationService;
     }
 
     @RabbitListener(queues = RabbitMQConfig.SECKILL_ORDER_QUEUE)
@@ -80,30 +72,30 @@ public class OrderConsumer {
         try {
             orderMapper.insert(order);
         } catch (DuplicateKeyException e) {
-            // 唯一键兜底挡住了重复插入 —— 这正是 uk_order_no 存在的意义
-            System.out.println("【MQ异步落单】订单已存在，跳过（幂等）：orderNo=" + orderNo);
-            String mag = e.getMessage();
-            if (mag != null && mag.contains("uk_user_goods")) {
-                // 撞 uk_user_goods：这一单没落成，但下单时库存已经在 DB 和 Redis 各扣了一次 -> 两边都要还
-                // 只补 DB  -> Redis 永远少一件，商品挂着「已售罄」卖不出去（少卖）
-                // 只补 Redis -> DB 少一件，账面对不上（多卖）
-                Boolean ok = redisTemplate.opsForValue()
-                .setIfAbsent("seckill:refund:" + orderNo, "1", 1, TimeUnit.DAYS);
-                if(ok){
-                    log.warn("用户重复购买，回补库存（DB + Redis）：goodsId={}, orderNo={}", goodsId, orderNo);
-                    goodsMapper.addStock(goodsId);
-                    seckillService.addStockToRedis(goodsId);
-                }else {
-                    log.info("补偿已执行过（幂等跳过）：orderNo={}", orderNo);
-                }
+            // 撞唯一键 = 这一单没插进去。但要分清撞的是哪一个键 —— 两者的补偿动作完全不同：
+            //   · uk_order_no：同一个 orderNo 已落库 = 消息重复投递，库存早就正确扣过 → 什么都不做
+            //   · uk_user_goods：该用户已买过这个商品 = 重复购买，这一单没落成，但下单时
+            //     DB + Redis 各扣了一次 → 两边都要还回去
+            //
+            // ⚠️ 原来靠 e.getMessage().contains("uk_user_goods") 判断（I5）：
+            //    异常文本一改（索引改名/换驱动/消息截断）就误判，已扣库存永不回补。
+            //    改成【按 orderNo 主动查库】—— 查得到就是 uk_order_no，查不到就是 uk_user_goods。
+            //    这只看数据事实，不依赖异常文案。
+            SeckillOrder existing = orderMapper.selectByOrderNo(orderNo);
+            if (existing != null) {
+                log.info("订单已存在，幂等跳过（uk_order_no）：orderNo={}", orderNo);
             } else {
-                // 撞 uk_order_no：同一条消息重复投递，这单的库存早就正确扣过了、不会重复扣 -> 什么都不做
-                log.info("订单已存在，幂等跳过：orderNo={}", orderNo);
+                // 查不到这个 orderNo → 只能是撞了 uk_user_goods（重复购买）→ 回补
+                // 走可重入补偿单元：按 orderNo 判完成，DB/Redis 各自幂等。
+                // 原来的 setIfAbsent 是「先占位后做事」（I6）：占位后崩 → 重试拿到 false
+                // 以为补过了、其实没补；TTL 1 天后过期重投 → 又重复补。换成完成标记彻底解决。
+                stockCompensationService.compensate(orderNo, goodsId);
+                log.warn("用户重复购买，已回补库存（DB + Redis）：goodsId={}, orderNo={}", goodsId, orderNo);
             }
             return;   // ← 关键：return 而不是 throw，让框架 ack 掉这条消息
         }
 
-        System.out.println("【MQ异步落单】orderNo=" + orderNo + ", userId=" + userId + ", goodsId=" + goodsId);
+        log.info("【MQ异步落单】orderNo={}, userId={}, goodsId={}", orderNo, userId, goodsId);
     }
 
 }
