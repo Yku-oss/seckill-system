@@ -51,6 +51,9 @@ public interface SeckillOrderMapper {
     @Select("SELECT goods_id, user_id, order_no FROM seckill_order")
     List<SeckillOrder> selectAllOrders();
 
+    @Select("SELECT user_id, order_no FROM seckill_order WHERE goods_id = #{goodsId}")
+    List<SeckillOrder> selectAllOrdersByGoodsId(@Param("goodsId") Long goodsId);
+
     /**
      * 查某个用户的全部订单（订单页用），按下单时间倒序。
      *
