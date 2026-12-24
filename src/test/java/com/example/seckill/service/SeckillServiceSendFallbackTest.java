@@ -43,7 +43,8 @@ class SeckillServiceSendFallbackTest {
                 mock(StringRedisTemplate.class),
                 rabbitTemplate,
                 failLogMapper,
-                mock(StockCompensationService.class)
+                mock(StockCompensationService.class),
+                new SeckillRateLimitPolicy(10000, 100)
         );
     }
 

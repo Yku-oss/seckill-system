@@ -8,7 +8,7 @@ import com.example.seckill.config.RabbitMQConfig;
 import com.example.seckill.config.SeckillCorrelationData;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
-import org.springframework.beans.factory.annotation.Value;
+
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
@@ -47,25 +47,21 @@ public class SeckillService {
     private final StockCompensationService stockCompensationService;
 
 
-    // ===== 限流参数（从 application.yml 读，压测时可临时调大）=====
-    /** 令牌桶容量：桶里最多存多少个令牌 */
-    @Value("${seckill.limit.capacity:10}")
-    private long limitCapacity;
-
-    /** 令牌补充速率：每秒补充多少个 */
-    @Value("${seckill.limit.rate:5}")
-    private long limitRate;
+    // ===== 限流参数：正常档从 application.yml 读，运行时可被 MqBackpressureTask 动态降档 =====
+    private final SeckillRateLimitPolicy rateLimitPolicy;
 
     public SeckillService(SeckillGoodsMapper goodsMapper, SeckillOrderMapper orderMapper,
                           StringRedisTemplate stringRedisTemplate, RabbitTemplate rabbitTemplate,
                           MqFailLogMapper failLogMapper,
-                          StockCompensationService stockCompensationService) {
+                          StockCompensationService stockCompensationService,
+                          SeckillRateLimitPolicy rateLimitPolicy) {
         this.goodsMapper = goodsMapper;
         this.orderMapper = orderMapper;
         this.stringRedisTemplate = stringRedisTemplate;
         this.rabbitTemplate = rabbitTemplate;
         this.failLogMapper = failLogMapper;
         this.stockCompensationService = stockCompensationService;
+        this.rateLimitPolicy = rateLimitPolicy;
     }
     // ===== Redis 原子闸门：查时间窗 → 查标记 → 查库存 → 扣减 + 写标记，五步同一个脚本 =====
 //    KEYS[1] = "seckill:stock:{goodsId}"   库存 key
@@ -224,10 +220,18 @@ private static final String STOCK_LUA_ACK =
     }
 
 
-@Transactional
+    /**
+     * ⚠️ 这里【故意不加 @Transactional】（原来那个注解是同步落单时代遗留的）。
+     *   方法里唯一的写是 goodsMapper.deductStock，单条 UPDATE 自动提交本身就是原子的；
+     *   而事务会把 InnoDB 行锁一直持到方法返回 —— 后面两次 convertAndSend 都会被算进锁里，
+     *   高并发下等于让所有抢同一商品的请求一起等 MQ 的网络往返。
+     *   发送移出事务后，失败照样靠 mq_fail_log + 重投兜底，一致性不依赖事务。
+     */
 public Result<?> doSeckillByRedis(Long userId, Long goodsId) {
     // 全局限流窗口（容量、速率均从配置读，便于压测时调整）
-    Long allowed = tryTokenBucket("seckill:limit:all", limitCapacity, limitRate);
+    // 全局限流窗口：档位由 SeckillRateLimitPolicy 持有，背压任务可在积压时把它收紧
+    SeckillRateLimitPolicy.limit limit = rateLimitPolicy.current();
+    Long allowed = tryTokenBucket("seckill:limit:all", limit.capacity(), limit.rate());
     if(allowed == null || allowed == 0){
         return  Result.error(429, "请求过于频繁，请稍后重试");
     }
@@ -298,9 +302,13 @@ public Result<?> doSeckillByRedis(Long userId, Long goodsId) {
      * 发 MQ 消息，同步发送异常时落 mq_fail_log 兜底（B1 / K6 缺口修复）
      *
      * ========== 为什么 catch 住不往外抛 ==========
-     *   本方法运行在 @Transactional 里。如果 convertAndSend 抛异常还往外抛，
-     *   DB 扣减会回滚，但 Redis 预减和一人一单标记【不受 Spring 事务管】——
-     *   结果就是 DB 没扣、Redis 少了 1 件、标记还在、没有消息，钱货两空且系统无感。
+     *   DB 扣减是自动提交的（doSeckillByRedis 已不带事务），抛异常回滚不了库存 ——
+     *   异常只会一路冒到 Controller 变成 500，于是：
+     *     · DB 库存：已经扣掉 1，撤不回来
+     *     · Redis 库存 + 一人一单标记：保持预减（不受 Spring 事务管）
+     *     · 用户：看到 500 以为没抢到，重试又被自己的标记挡住 → 客诉
+     *     · 订单：消息根本没发出去，这一单永久缺失
+     *   等于「钱货两空 + 用户不知道」，而且系统无感。
      *
      *   正确做法：异常时【不回滚、不撤回】，把失败消息连同完整面单落进 mq_fail_log，
      *   由 MqFailRetryTask 每 60s 补发。这样：
