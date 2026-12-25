@@ -4,6 +4,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.*;
 
 import com.example.seckill.common.Result;
+import com.example.seckill.service.SeckillQueryService;
 import com.example.seckill.service.SeckillService;
 /**
  * 秒杀接口 — 模块1
@@ -13,9 +14,11 @@ import com.example.seckill.service.SeckillService;
 public class SeckillController {
 
     private final SeckillService seckillService;
+    private final SeckillQueryService seckillQueryService;
 
-    public SeckillController(SeckillService seckillService) {
+    public SeckillController(SeckillService seckillService, SeckillQueryService seckillQueryService) {
         this.seckillService = seckillService;
+        this.seckillQueryService = seckillQueryService;
     }
 
     @PostMapping("/pay")
@@ -36,13 +39,13 @@ public class SeckillController {
 
     @GetMapping("/goods")
     public Result<?> listGoods(){
-        return seckillService.selectAllGoods();
+        return seckillQueryService.selectAllGoods();
     }
 
     @GetMapping("/order")
     public Result<?> queryOrder(HttpServletRequest request, @RequestParam String orderNo){
         Long userId = (Long) request.getAttribute("userId");
-        return seckillService.queryOrderByNo(orderNo, userId);
+        return seckillQueryService.queryOrderByNo(orderNo, userId);
     }
 
     // 我的订单列表：订单页用，支持按状态筛选 + 分页（含商品名、待支付剩余秒数）
@@ -54,11 +57,11 @@ public class SeckillController {
                               @RequestParam(defaultValue = "1") int page,
                               @RequestParam(defaultValue = "20") int pageSize) {
         Long userId  =  (Long)request.getAttribute("userId");
-        return seckillService.queryMyOrders(userId, status, page, pageSize);
+        return seckillQueryService.queryMyOrders(userId, status, page, pageSize);
     }
     @GetMapping("/goods/{id}")                      // 填路径（带 {id}）
     public Result<?> getGoodsById(@PathVariable("id") Long id) {   // 填注解
-        return seckillService.selectGoodsById(id);   // 调 Service
+        return seckillQueryService.selectGoodsById(id);   // 调 Service
     }
 
     @PostMapping("/cancel")

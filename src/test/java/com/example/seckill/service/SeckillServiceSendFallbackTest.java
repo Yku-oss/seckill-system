@@ -11,7 +11,8 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.amqp.AmqpException;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
-import org.springframework.data.redis.core.StringRedisTemplate;
+
+import java.time.Clock;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -40,11 +41,13 @@ class SeckillServiceSendFallbackTest {
         seckillService = new SeckillService(
                 mock(SeckillGoodsMapper.class),
                 mock(SeckillOrderMapper.class),
-                mock(StringRedisTemplate.class),
                 rabbitTemplate,
                 failLogMapper,
                 mock(StockCompensationService.class),
-                new SeckillRateLimitPolicy(10000, 100)
+                mock(RedisScriptRepository.class),
+                new SeckillRateLimitPolicy(10000, 100),
+                Clock.systemDefaultZone(),
+                1_800_000L
         );
     }
 

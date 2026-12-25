@@ -32,10 +32,10 @@ public class MqBackpressureTask {
     /** 采样间隔（毫秒） */
     private static final long SAMPLE_INTERVAL_MS = 3000;
 
-    /** 高水位：越过就认为开始失控（按恢复后 μ≈110 估算，排空约 4.5 秒） */
-    private static final long HIGH_WATER = 500;
-
-    /** 低水位：高水位的 1/4，与高水位构成滞回带，避免在阈值附近反复横跳 */
+    /**
+     * 低水位：恢复的门槛。队列回落到这个数以下且不增长才计入「平稳」，
+     * 连续三轮平稳才升一档——深度高只会挡住恢复，不触发降档（降档只看增长斜率）。
+     */
     private static final long LOW_WATER = 125;
 
     /**

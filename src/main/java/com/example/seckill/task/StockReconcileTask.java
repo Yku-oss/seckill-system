@@ -77,7 +77,7 @@ import java.util.List;
  *
  *   一次下单，库存在三个地方各改一次，但【节奏不同】：
  *     ① Redis  DECR        —— 请求线程，同步
- *     ② DB     deductStock —— 请求线程，同步（SeckillService.java:275）
+ *     ② DB     deductStock —— 请求线程，同步（SeckillService.java:111）
  *     ③ 订单行 insert      —— 消费者，异步（OrderConsumer.java:66）
  *
  *   ①② 在同一个请求里完成，③ 要绕一圈 MQ 才落库。

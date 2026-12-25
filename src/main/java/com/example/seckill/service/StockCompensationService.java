@@ -4,12 +4,8 @@ import com.example.seckill.mapper.SeckillCompensationMapper;
 import com.example.seckill.mapper.SeckillGoodsMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
-import java.util.List;
 
 /**
  * 库存回补的可重入单元（I1 / I6 根治）
@@ -40,22 +36,7 @@ public class StockCompensationService {
 
     private final SeckillCompensationMapper compensationMapper;
     private final SeckillGoodsMapper goodsMapper;
-    private final StringRedisTemplate stringRedisTemplate;
-
-    /**
-     * Redis 回补 Lua：KEYS[1]=库存 key，KEYS[2]=完成标记 key
-     *   返回 1 = 本次补成功 / 0 = 已补过（幂等跳过）/ -1 = 库存 key 不存在（防凭空造库存）
-     *
-     * 完成标记为什么不带 TTL：
-     *   带了 TTL 就有「DB 流水还在、Redis 标记却过期」的窗口，DLQ 重投时会重复加 Redis 库存。
-     *   标记与 DB 流水同生命周期最稳；订单号量级可控，内存开销可接受。
-     */
-    private static final String COMPENSATE_REDIS_LUA =
-            "if redis.call('EXISTS', KEYS[2]) == 1 then return 0 end " +
-            "if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end " +
-            "redis.call('INCR', KEYS[1]) " +
-            "redis.call('SET', KEYS[2], '1') " +
-            "return 1";
+    private final RedisScriptRepository scriptRepository;
 
     /**
      * 回补库存（DB + Redis）—— 可重入，一单只补一次。
@@ -79,13 +60,47 @@ public class StockCompensationService {
         }
     }
 
-    /** Redis 侧：Lua 原子「判断完成标记 → INCR → 打标记」 */
+    /** Redis 侧：Lua 原子「判断完成标记 → INCR → 打标记」（脚本在 RedisScriptRepository） */
     private void compensateRedis(String orderNo, Long goodsId) {
-        Long r = stringRedisTemplate.execute(
-                new DefaultRedisScript<>(COMPENSATE_REDIS_LUA, Long.class),
-                List.of("seckill:stock:" + goodsId, "seckill:compensated:redis:" + orderNo));
+        Long r = scriptRepository.compensateStock(goodsId, orderNo);
         if (r != null && r == 1L) {
             log.warn("【库存补偿】Redis 已回补：orderNo={}, goodsId={}", orderNo, goodsId);
         }
+    }
+
+    /**
+     * 撤回一次秒杀：删标记 + 库存 +1，两步在同一个 Lua 里做完
+     * 只用于「Redis 已经扣了，但后面没走成」——目前是 DB 扣减失败那一支
+     * 幂等：靠标记里存的 orderNo 当凭证，重复调用不会多还一件
+     */
+    public void rollbackSeckill(Long userId, Long goodsId, String orderNo) {
+        try {
+            Long r = scriptRepository.rollbackStock(goodsId, userId, orderNo);
+            if (r == null || r <= 0) {
+                // 0=已撤回过  -1=标记是新单的  -2=库存 key 不在，都不该硬补
+                log.warn("撤回跳过：goodsId={}, userId={}, orderNo={}, lua={}", goodsId, userId, orderNo, r);
+            } else {
+                log.info("已撤回（删标记+库存+1）：goodsId={}, userId={}, orderNo={}", goodsId, userId, orderNo);
+            }
+        } catch (Exception e) {
+            // 撤回本身失败不能盖掉原始错误，剩下的交给对账
+            log.error("撤回失败，交给对账兜底：goodsId={}, userId={}, orderNo={}", goodsId, userId, orderNo, e);
+        }
+    }
+
+    /**
+     * 【库存回补】取消 / 超时订单时，把 Redis 库存 +1。
+     *
+     * 为什么必须单独做这件事？
+     *   预减库存是【Redis 先扣】的。如果取消时只加 DB 库存、不管 Redis，
+     *   就会出现「Redis 显示 0（已售罄），DB 实际还有 1」—— 后续所有请求
+     *   都在 Lua 第一步就被拦下，商品再也卖不出去（少卖 bug）。
+     *
+     * 为什么不用 increment() 而用 Lua？
+     *   increment 无脑 +1，如果 key 已过期/未预热，就会【凭空造出库存】。
+     *   Lua 里先 EXISTS 判断：key 不存在就不动，保证只回补真实预减过的商品。
+     */
+    public void addStockToRedis(Long goodsId) {
+        scriptRepository.addStockIfPresent(goodsId);
     }
 }

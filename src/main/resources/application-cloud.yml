@@ -66,6 +66,8 @@ logging:
 seckill:
   mq:
     fail-test: false           # 线上必须关：打开会让消费者故意抛异常
+  order:
+    timeout-ms: 1800000        # 支付截止时长（30 分钟）；与延迟消息 TTL、订单页倒计时同源
   limit:
     capacity: 100              # 令牌桶容量（演示够用，压测时可临时调大）
     rate: 20                   # 每秒补充 20 个令牌

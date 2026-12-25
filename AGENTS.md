@@ -15,6 +15,7 @@
 | 功能 | 状态 | 详情 |
 |---|---|---|
 | 秒杀主链路（Lua 闸门 + DB 条件扣减 + MQ 落单） | 已完成 | — |
+| **Service 层拆分（遗漏4 / 全景审查 I14）** | 已完成（工作区未提交）：`SeckillService` 432→240 行只留交易编排；拆出 `SeckillQueryService`（只读查询：商品列表/详情、单笔订单、我的订单）、`RedisScriptRepository`（令牌桶 / 主闸门 / 撤回 / 回补 / 补偿 5 段 Lua + 语义方法），`rollbackSeckill` / `addStockToRedis` 归入 `StockCompensationService`。先补 10 条主链路行为测试再动手，`mvn test` 21 条全绿 | `src/main/java/com/example/seckill/service/` |
 | 订单：我的订单 / 支付 / 取消 | 已完成 | — |
 | 超时取消（TTL + 死信） | 已完成 | — |
 | **对账降级 + 告警（补 5 分钟窗口盲区）** | 已完成（工作区未提交）：`reconcile` 60s 一轮 → `checkOne` 先 `ensureWarm` → 读 Redis 库存 → 若 `countRecent > 0` 或 `readBacklog() > 500` 则降级只跑 C + `skipStreak` 计数（连续 3 轮升 ERROR）；否则全量校验 A / B / C / D（A DB平衡 · B Redis平衡 · C 两边一致 · D 标记名单 vs 订单去重人数） | `src/main/java/com/example/seckill/task/StockReconcileTask.java` |
@@ -23,10 +24,10 @@
 | 商品图与前端页面（列表 / 详情 / 订单页） | 已完成 | — |
 | **JWT 鉴权** | **已完成，已部署线上（含密码轮换）** | `docs/features/auth-jwt.md` |
 | 限流（令牌桶） | 已完成，口径已统一：本机 application.yml 压测档放宽、线上 cloud profile 100/20、README 以配置为准 | — |
-| **MQ 背压（AIMD 闭环降档）** | 已完成（工作区未提交）：`SeckillRateLimitPolicy` 持运行时档位，`MqBackpressureTask` 每 3 秒读队列深度，按「斜率 + 双水位 + 兜底」降档、逐档恢复；Lua 一行未改 | `src/main/java/com/example/seckill/task/MqBackpressureTask.java` |
+| **MQ 背压（AIMD 闭环降档）** | 已完成（工作区未提交）：`SeckillRateLimitPolicy` 持运行时档位，`MqBackpressureTask` 每 3 秒读队列深度，按「增长斜率 + 低水位恢复门槛 + 绝对兜底」降档、逐档恢复；Lua 一行未改 | `src/main/java/com/example/seckill/task/MqBackpressureTask.java` |
 | **删事务（行锁不再覆盖 MQ 发送）** | 已完成（工作区未提交）：`doSeckillByRedis` 去掉 `@Transactional`，实测吞吐 181→234、c100 延迟 579→417ms | `SeckillService.java` |
 | **可靠性整改：MQ 发送兜底 + 补偿链可重入** | 已完成：发送失败落 `mq_fail_log` 由 `MqFailRetryTask` 重投；超时取消 / 重复购买 / 手动取消共用 `StockCompensationService`（按 `order_no` 幂等） | `审查/今日改动与Git操作清单-2026-12-10.md` |
-| 单元测试（9 条纯 Mockito） | 已完成：JWT 4 / 发送兜底 3 / 补偿 2，`mvn test` 自动跑、不连中间件 | `src/test/` |
+| 单元测试（21 条纯 Mockito） | 已完成：JWT 4 / 发送兜底 3 / 补偿 4 / 主链路 10，`mvn test` 自动跑、不连中间件 | `src/test/` |
 | 订单分页+状态 / 真实 HTTP 码 / demo 接口隔离 | 已完成：`/orders?status=&page=&pageSize=`（pageSize 1~50）；`ResultStatusAdvice` 按业务码映射 400/404/429/500；demo 控制器 `@Profile("!cloud")` | `审查/今日改动与Git操作清单-2026-12-10.md` |
 | README / api.http 校准 | 已完成（鉴权/接口/建表/四等式已对齐代码） | `审查/项目增量审查-2026-12-10.md` |
 | 压测脚本 JWT 适配 | 代码已完成、**未实跑**：`stress_token.py` 注册登录拿 token，5 个脚本改 Bearer；142 QPS 仍待复现 | `审查/项目增量审查-2026-12-10.md` 4c |
@@ -36,7 +37,7 @@
 
 - **端口不是默认值**：MySQL `3307`、Redis `6380`、RabbitMQ `5672`（管理台 `25672`）、应用 `8081`
 - **本地开发只起中间件**：`docker compose up -d mysql redis rabbitmq`，应用在 IDEA 里跑
-- **打镜像前必须先打包**：`mvn clean package`（9 条单测会自动跑，都是纯 Mockito、不连中间件；只有真连不上的极端情况才临时加 `-DskipTests`）。Dockerfile 是 `COPY target/*.jar`，只跑 `docker build` 会把旧 jar 打进镜像
+- **打镜像前必须先打包**：`mvn clean package`（21 条单测会自动跑，都是纯 Mockito、不连中间件；只有真连不上的极端情况才临时加 `-DskipTests`）。Dockerfile 是 `COPY target/*.jar`，只跑 `docker build` 会把旧 jar 打进镜像
 - **IDEA 会跑不过容器**：`docker-compose.prod.yml` 已改为 `restart: unless-stopped`——Docker 重启后容器自动起，但手动 stop 过的不会被拉起。
 - **JAVA_HOME 必须显式指定 JDK21**：`C:/Program Files/Java/jdk-21.0.10`。本机默认是 JDK11，Git Bash 里直接 `mvn` 会报「不支持发行版本 21」，先 `export JAVA_HOME="/c/Program Files/Java/jdk-21.0.10"`
 - **Maven 本地仓库**：`D:\develop\maven-repository`（不是默认 `~/.m2`）
@@ -58,7 +59,7 @@
 
 ## 当前主线：面试补答（2026-12-15）
 
-代码侧本轮已收官：待办 42 条里审查 1–11 全部 done。最新提交仍是 `b5a4514`（12-15）；工作区有**未提交**改动：预热逻辑抽成 `StockPreheatService` + 对账接入 `ensureWarm`、`doSeckillByRedis` 删事务、MQ 背压（`SeckillRateLimitPolicy` + `MqBackpressureTask`）。12-23 完成了一轮完整压测，口径与结论见下。[面试3]–[面试11] 共 9 条补答待办来自 12-06 一次面试复盘的「待答 / 复盘第 N 节」，**待办系统 12-17 前已由本人全部标 `done`**。逐题追问过程与纠正点已移到记忆文件（见下），这里只留状态，别照着重新派一遍工。
+代码侧本轮已收官：待办 42 条里审查 1–11 全部 done。最新提交仍是 `b5a4514`（12-15）；工作区有**未提交**改动：预热逻辑抽成 `StockPreheatService` + 对账接入 `ensureWarm`、`doSeckillByRedis` 删事务、MQ 背压（`SeckillRateLimitPolicy` + `MqBackpressureTask`）。12-23 完成了一轮完整压测，口径与结论见下。[面试3]–[面试11] 共 9 条补答待办来自 12-06 一次面试复盘的「待答 / 复盘第 N 节」，**待办系统 12-17 前已由本人全部标 `done`**。逐题追问过程与纠正点已移到记忆文件（见下），这里只留状态，别照着重新派一遍工。12-24 又补做了遗漏4：Service 层拆分（见功能索引）。
 
 - 优先级：**面试3 urgent**（简历「MySQL 条件更新兜底」与代码对齐——同步扣减、异步落单别混）；面试4/5/6/7 high（2000 并发与压测自洽、两个唯一键分支与幂等、对账 5 分钟跳过窗口盲区、P95 与平均值陷阱）；面试8/9/10/11 medium（自我介绍、只留 Redis 一层的三条后果、1 分钟项目介绍、对账+回补 2 分钟版）。
 - **面试复盘原文档在仓库和桌面都找不到**，待办描述是唯一的题目与要点来源；别假装读过全文。
@@ -115,6 +116,7 @@
 - **背压不要用「μ × 可容忍延迟」算阈值，μ 不是常数**：实测同一台机器，空闲时 μ≈110 条/秒，被 100 并发压着时 μ≈**4 条/秒**（请求线程占满 Hikari 的 20 个连接，消费者排队拿不到连接）。用 μ 算阈值等于拿「取决于负载的量」去控制负载，是循环依赖。改用 AIMD 闭环：只看队列涨不涨。五个边界不能省——① 采样周期 3 秒（实测积压 3.7 秒就能从 0 涨到 700，采样慢了每轮都在追尾）；② 必须有绝对水位兜底（撞 `x-max-length` 后深度不再涨，AIMD 会误判为「稳住了」）；③ `rate` 最小取 1 不能取 0（Lua 只在放行时更新 `last_refill`，rate=0 会让恢复瞬间补满整桶）；④ 恢复要逐档（1→5→20→50→正常），直接跳回正常档会立刻再打爆；⑤ **深度高只能「阻止恢复」，不能「触发降档」——降档只看增长斜率**。第 ⑤ 条是实测打出来的：曾出现「队列 919 条、正以 101 条/秒排空，却因 919 ≥ 高水位又减半」的过冲，白白多限流十几秒。看代码会觉得「超水位就降档」很合理，只有真跑才会暴露。
 - **背压的上限就是 μ，不是万能药**：它只能把入口压到消费者跟得上的水平，压不出更高吞吐。想提上限得**隔离**——给消费者单独的数据源/连接池（调大共享池没用，只会让两边抢得更凶），其次是扩 `concurrency`/`prefetch`。顺序：隔离 > 背压 > 扩消费者。
 - **对账和背压都读同一个队列深度，但职责不能混**：`MqBackpressureTask`（3 秒一轮，AIMD 状态机）拿深度去**调入口**（改 `SeckillRateLimitPolicy` 令牌桶，有写副作用）；`StockReconcileTask`（60 秒一轮）拿深度只判断**这轮能不能信订单表**（积压 → 订单未落库、`occupied` 偏小 → 只跑 C），纯只读、不修数据不限流。不要在审计任务里顺手改限流：时间尺度（3.7 秒就能从 0 堆到 700）和控制策略（斜率 + 双水位 + 兜底 + 逐档恢复）都对不上，还会把「只发现不修复」的职责绑死。两边的 500 阈值是对齐的巧合（都取高水位直觉），不是同一套东西。`readBacklog()` 返回 `-1` 表示「未知」，`-1 > 500` 为 false 不会误触发降级，但仍靠 `recentCount` 兜底。
+- **Service 分层按「变化原因」切，不按技术层切**（遗漏4 拆分后）：`SeckillService` 只留交易编排（主链路顺序 + 业务码翻译 + MQ 发送兜底）；Lua 是「被 Redis 原子执行的程序」，改脚本和改 Java 的理由不同，集中到 `RedisScriptRepository`；只读查询无副作用，放 `SeckillQueryService`；撤回（未成交）与回补（成交后退单）方向相反但同属库存补偿，都放 `StockCompensationService`。拆之前先用 10 条纯 Mockito 主链路测试锁住行为（返回码 / 两次发 MQ / DB 失败撤回），每拆一块跑一次 `mvn test`。被问「怎么分层」直接按这四个变化原因答，不要再说「都在 Service 里」。
 
 ## 文档分工
 

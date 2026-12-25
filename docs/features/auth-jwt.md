@@ -60,7 +60,7 @@
 - [x] `WebCorsConfig` 收紧（已改为只允许本地开发地址，线上同源不需要 CORS）
 - [x] `docker-compose.prod.yml` 的 restart 改为 `unless-stopped`
 - [x] 浏览器实测（2026-12-10 本地 5500 通过：登录 → 守卫跳转 → 订单页显示 #3 → Network 带 Authorization → 清 token 后跳登录）
-- [ ] 压测脚本适配 token（当前仍发 userId，不可用）
+- [x] 压测脚本适配 token（2026-12-10 完成：`stress_token.py` 注册/登录拿 token，5 个脚本改带 Bearer；2026-12-23 压测实跑通过）
 - [ ] 线上浏览器实测（接口层已验证，页面未点过）
 
 ## 部署记录（2026-12-10）

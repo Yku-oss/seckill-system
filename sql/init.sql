@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS seckill_goods (
 -- ============================================================
 CREATE TABLE IF NOT EXISTS seckill_order (
     id          BIGINT      NOT NULL AUTO_INCREMENT,
-    order_no    VARCHAR(32) NOT NULL COMMENT '订单号',
+    order_no    VARCHAR(40) NOT NULL COMMENT '订单号',
     user_id     BIGINT      NOT NULL COMMENT '用户ID',
     goods_id    BIGINT      NOT NULL COMMENT '商品ID',
     status      TINYINT     NOT NULL DEFAULT 0 COMMENT '0待支付 1已支付 2已取消 3已关闭',
@@ -107,7 +107,7 @@ CREATE TABLE IF NOT EXISTS mq_fail_log (
 --   重复购买撞 uk_user_goods 那一单根本没落库，订单表无行可标记。
 -- ============================================================
 CREATE TABLE IF NOT EXISTS seckill_compensation (
-    order_no    VARCHAR(32) NOT NULL COMMENT '订单号（幂等锚点）',
+    order_no    VARCHAR(40) NOT NULL COMMENT '订单号（幂等锚点）',
     goods_id    BIGINT      NOT NULL COMMENT '商品ID',
     db_done     TINYINT     NOT NULL DEFAULT 0 COMMENT 'DB 库存是否已回补：0未补 1已补',
     create_time DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,

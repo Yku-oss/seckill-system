@@ -48,12 +48,12 @@ public class OrderTimeoutConsumer {
     public void consume(String message) {
 
         // ========== 第1步：解析消息 ==========
-        // 消息格式："userId:goodsId:orderNo"，比如 "8888:1:abc123"
-        // split(":") 按冒号切开 → ["8888", "1", "abc123"]
+        // 消息格式："userId:goodsId:orderNo:expireAt"，比如 "8888:1:abc123:1798001800000"
+        // split(":") 按冒号切开 → ["8888", "1", "abc123", "1798001800000"]
         String[] pair = message.split(":");
 
-        // 校验：必须正好 3 段，否则说明消息格式不对（脏数据），直接丢弃
-        if (pair.length != 3) {
+        // 校验：必须正好 4 段（生产端固定发 4 段），否则说明消息格式不对（脏数据），直接丢弃
+        if (pair.length != 4) {
             log.warn("消息格式错误，丢弃：{}", message);
             return;   // ← 格式错了没法处理，直接结束
         }
