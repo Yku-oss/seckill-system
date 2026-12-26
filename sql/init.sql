@@ -42,11 +42,12 @@ CREATE TABLE IF NOT EXISTS seckill_goods (
 -- ============================================================
 CREATE TABLE IF NOT EXISTS seckill_order (
     id          BIGINT      NOT NULL AUTO_INCREMENT,
-    order_no    VARCHAR(40) NOT NULL COMMENT '订单号',
+    order_no    VARCHAR(40) NOT NULL COMMENT '订单号（yku + 32 位 UUID）',
     user_id     BIGINT      NOT NULL COMMENT '用户ID',
     goods_id    BIGINT      NOT NULL COMMENT '商品ID',
     status      TINYINT     NOT NULL DEFAULT 0 COMMENT '0待支付 1已支付 2已取消 3已关闭',
     create_time DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expire_time DATETIME    DEFAULT NULL COMMENT '支付截止时刻（抢购成功时刻 + 超时配置）',
     pay_time    DATETIME    DEFAULT NULL,
     close_time  DATETIME    DEFAULT NULL,
     PRIMARY KEY (id),

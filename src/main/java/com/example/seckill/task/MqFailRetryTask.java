@@ -1,5 +1,6 @@
 package com.example.seckill.task;
 
+import com.example.seckill.config.OrderTimeoutMQConfig;
 import com.example.seckill.config.SeckillCorrelationData;
 import com.example.seckill.entity.MqFailLog;
 import com.example.seckill.mapper.MqFailLogMapper;
@@ -110,21 +111,52 @@ public class MqFailRetryTask {
             safeMarkRetryFailed(item.getId());
             return;
         }
-        // 注意的是交换机是空的或者说是无字符的都是为默认
-        if (exchangeName == null || exchangeName.isBlank()) {
-            // 默认交换机：routingKey 就是队列名
-            rabbitTemplate.convertAndSend(routingKey, messageBody,cd);
+
+        // 延迟消息必须在重投时重新设置消息级 TTL：
+        //   mq_fail_log 只存 body，不存消息属性；不补 TTL 的话，去掉队列级 TTL 后
+        //   这条消息会永远躺在延迟队列里。用 body 第 4 段的 expireAt 重算剩余时间，
+        //   重投不会把 30 分钟重新计时。
+        final Long delayTtl = OrderTimeoutMQConfig.SECKILL_ORDER_DELAY_ROUTING_KEY.equals(routingKey)
+                ? resolveDelayTtl(messageBody)
+                : null;
+
+        // 默认交换机用 "" 表示，统一走带 exchange 的重载，少一层分支
+        String exchange = (exchangeName == null || exchangeName.isBlank()) ? "" : exchangeName;
+        if (delayTtl == null) {
+            rabbitTemplate.convertAndSend(exchange, routingKey, messageBody, cd);
         } else {
-            // 指定交换机（如延迟交换机）：必须带上 exchange，
-            // 否则默认交换机上没有那条 routingKey 对应的队列，重投必然路由不到
-            rabbitTemplate.convertAndSend(exchangeName, routingKey, messageBody,cd);
+            rabbitTemplate.convertAndSend(exchange, routingKey, messageBody, message -> {
+                message.getMessageProperties().setExpiration(String.valueOf(delayTtl));
+                return message;
+            }, cd);
         }
 
         failLogMapper.markSuccess(item.getId());
 
-        log.info("【重投任务】已重投，id={}, 交换机={}, 路由={}, 信息={}", item.getId(),
-                (exchangeName == null || exchangeName.isBlank() ? "默认" : exchangeName),
-                routingKey, messageBody);
+        log.info("【重投任务】已重投，id={}, 交换机={}, 路由={}, ttl={}, 信息={}", item.getId(),
+                (exchange.isEmpty() ? "默认" : exchange),
+                routingKey, (delayTtl == null ? "无" : delayTtl), messageBody);
+    }
+
+    /**
+     * 延迟消息重投时的剩余 TTL。
+     *
+     * body 4 段：userId:goodsId:orderNo:expireAt。
+     * 3 段老消息没有 expireAt，按默认超时兜底 —— 否则去掉队列级 TTL 后会永久滞留。
+     * 已经过期的消息给 1ms，让它立刻死信去取消。
+     */
+    private Long resolveDelayTtl(Object messageBody) {
+        String body = messageBody == null ? "" : String.valueOf(messageBody);
+        String[] parts = body.split(":");
+        if (parts.length >= 4) {
+            try {
+                long expireAt = Long.parseLong(parts[3]);
+                return Math.max(1L, expireAt - System.currentTimeMillis());
+            } catch (NumberFormatException e) {
+                log.warn("【重投任务】expireAt 非法，按默认超时处理：{}", body);
+            }
+        }
+        return (long) OrderTimeoutMQConfig.ORDER_TIMEOUT_MS;
     }
 
     /** 标记重投失败（再包一层 try-catch，防止 DB 又挂了把循环打断） */

@@ -19,8 +19,8 @@ import java.util.List;
  */
 public interface SeckillOrderMapper {
 
-    @Insert("INSERT INTO seckill_order(order_no, user_id, goods_id, status) " +
-            "VALUES(#{orderNo}, #{userId}, #{goodsId}, #{status})")
+    @Insert("INSERT INTO seckill_order(order_no, user_id, goods_id, status, expire_time) " +
+            "VALUES(#{orderNo}, #{userId}, #{goodsId}, #{status}, #{expireTime})")
     int insert(SeckillOrder order);
 
     @Select("SELECT * FROM seckill_order WHERE user_id = #{userId} AND goods_id = #{goodsId}")
@@ -61,11 +61,12 @@ public interface SeckillOrderMapper {
      * 只是 goodsName 为 null —— 总比整条订单凭空消失好。
      *
      * remain_seconds 为什么在 SQL 里算，而不是捞回 Java 再减：
-     *   create_time 是 MySQL 写的，NOW() 也是 MySQL 的时钟 —— 两者同源，差值永远准。
+     *   expire_time / create_time 都是 MySQL 存的时间，NOW() 也是 MySQL 的时钟 —— 同源，差值永远准。
      *   换成 Java 的 LocalDateTime.now() 去减，用的是 JVM 的时钟，与 MySQL 未必一致；
      *   一旦两边时区/时钟不同，差值就算错。
      *   「两个时刻的差」只要来自同一个时钟，就与时区无关。
      *
+     * 老订单没有 expire_time（本次改造前落的库），用 create_time + timeout 兜底；
      * GREATEST(0, ...)：已经超时的订单算出负数会让前端显示成 -00:03，掐到 0。
      * CASE WHEN status = 0：只有待支付才需要倒计时，其它状态给 null。
      */
@@ -79,8 +80,9 @@ public interface SeckillOrderMapper {
      */
     @Select("<script>" +
             "SELECT o.id, o.order_no, o.user_id, o.goods_id, o.status, " +
-            "o.create_time, o.pay_time, o.close_time, g.goods_name, " +
-            "CASE WHEN o.status = 0 THEN GREATEST(0, #{timeout} - TIMESTAMPDIFF(SECOND, o.create_time, NOW())) END AS remain_seconds " +
+            "o.create_time, o.expire_time, o.pay_time, o.close_time, g.goods_name, " +
+            "CASE WHEN o.status = 0 THEN GREATEST(0, TIMESTAMPDIFF(SECOND, NOW(), " +
+            "COALESCE(o.expire_time, DATE_ADD(o.create_time, INTERVAL #{timeout} SECOND)))) END AS remain_seconds " +
             "FROM seckill_order o " +
             "LEFT JOIN seckill_goods g ON o.goods_id = g.id " +
             "WHERE o.user_id = #{userId} " +

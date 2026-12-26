@@ -10,6 +10,10 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Component;
 import lombok.extern.slf4j.Slf4j;
 
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+
 
 /**
  * 秒杀订单消费者 —— MQ 削峰的核心
@@ -35,7 +39,8 @@ public class OrderConsumer {
 
     @RabbitListener(queues = RabbitMQConfig.SECKILL_ORDER_QUEUE)
     public void consume(String message) {
-        // 消息格式：userId:goodsId:orderNo
+        // 消息格式：userId:goodsId:orderNo:expireAt（expireAt 是毫秒时间戳）
+        // 兼容老消息：只有 3 段时 expire_time 留空，订单页按 create_time + timeout 兜底
         String[] parts = message.split(":");
         Long userId = Long.valueOf(parts[0]);
         Long goodsId = Long.valueOf(parts[1]);
@@ -53,6 +58,13 @@ public class OrderConsumer {
         order.setUserId(userId);
         order.setGoodsId(goodsId);
         order.setStatus(0);
+
+        // 支付截止时刻：生产端抢购成功时算好，随消息传过来。
+        // 用系统时区转成 LocalDateTime —— 存进去的是「本地墙上时间」，与 MySQL 的 NOW() 同源。
+        if (parts.length >= 4) {
+            order.setExpireTime(LocalDateTime.ofInstant(
+                    Instant.ofEpochMilli(Long.parseLong(parts[3])), ZoneId.systemDefault()));
+        }
 
 
         // ========== 幂等：重复投递必须"当成功"，不能当失败 ==========

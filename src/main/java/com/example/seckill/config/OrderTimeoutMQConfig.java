@@ -16,17 +16,21 @@ import java.util.Map;
  * ========== 这个类是干啥的 ==========
  *   用户下单后 30 分钟未支付 → 自动取消订单 + 回补库存
  *
- * ========== 核心思路：TTL + 死信队列 = 延迟队列 ==========
+ * ========== 核心思路：消息级 TTL + 死信队列 = 延迟队列 ==========
  *   消息不是"没消费者就一直留着"吗？对，我们就利用这一点：
- *   让它在一个【没有消费者】的队列里躺 30 分钟，躺到 TTL 过期，
+ *   让它在【没有消费者】的队列里躺到消息自己的 TTL 过期，
  *   自动变成死信，被路由到真正干活的队列。
+ *
+ *   TTL 不再是队列参数，而是发送时按 expireAt 算好、写在每条消息的属性上：
+ *     ttl = expireAt - 发送时刻
+ *   这样改超时时长不用删队列；重投时也能用 body 里的 expireAt 重算剩余时间。
  *
  * ========== 消息流转 ==========
  *
  *   生产者（下单成功时）
  *     → 发到 seckill.delay.exchange，routingKey = delay.routingkey
- *   seckill.order.delay.queue（延迟队列，TTL=30min，【无消费者】）
- *     → 躺满 30 分钟，消息过期 → 变死信
+ *   seckill.order.delay.queue（延迟队列，消息级 TTL，【无消费者】）
+ *     → 躺到消息自己的 TTL 过期 → 变死信
  *   seckill.dlx（死信交换机，【复用 RabbitMQConfig 里的那个】）
  *     → routingKey = timeout.routingkey
  *   seckill.order.timeout.queue（处理队列，【有消费者】）
@@ -48,7 +52,7 @@ public class OrderTimeoutMQConfig {
 
     // ==================== 队列名 ====================
 
-    /** 延迟队列：消息在这里躺 30 分钟等过期，【没有消费者】 */
+    /** 延迟队列：消息在这里躺到自己的 TTL 过期，【没有消费者】 */
     public static final String SECKILL_ORDER_DELAY_QUEUE = "seckill.order.delay.queue";
 
     /** 超时处理队列：收到过期消息，【有消费者】负责取消订单 */
@@ -71,7 +75,7 @@ public class OrderTimeoutMQConfig {
     /** 超时死信的路由键（延迟队列过期后，路由到处理队列用） */
     public static final String SECKILL_ORDER_TIMEOUT_ROUTING_KEY = "seckill.order.timeout.routingkey";
 
-    /** 订单超时时间：30 分钟（毫秒） */
+    /** 默认超时时间：30 分钟（毫秒）。实际超时读 seckill.order.timeout-ms；这里只作老消息重投兜底 */
     public static final int ORDER_TIMEOUT_MS = 30 * 60 * 1000;
 
     // ==================== 交换机 ====================
@@ -90,17 +94,20 @@ public class OrderTimeoutMQConfig {
     /**
      * ⭐ 延迟队列（定时队列）—— 本方案的核心
      *
-     * 三个关键参数：
-     *   1. x-message-ttl             = 1800000ms（30分钟），消息躺多久过期
-     *   2. x-dead-letter-exchange    = seckill.dlx（过期后去死信交换机，【复用】）
-     *   3. x-dead-letter-routing-key = timeout.routingkey（用这个地址路由到处理队列）
+     * 关键参数：
+     *   1. x-dead-letter-exchange    = seckill.dlx（过期后去死信交换机，【复用】）
+     *   2. x-dead-letter-routing-key = timeout.routingkey（用这个地址路由到处理队列）
      *
-     * ⚠️ 这个队列【没有消费者】！它就是用来"搁置消息 30 分钟"的
+     * ⚠️ 这里【不再声明 x-message-ttl】：
+     *   TTL 改为消息级（发送时设 message.expiration），所以改超时时长不需要删队列；
+     *   代价是旧队列上残留的 x-message-ttl 参数会让启动报 PRECONDITION_FAILED，
+     *   升级时必须先删掉这个队列（本地可在管理台删，线上建议新建 v2 队列迁移）。
+     *
+     * ⚠️ 这个队列【没有消费者】！它就是用来"搁置消息到 TTL 过期"的
      */
     @Bean
     public Queue seckillOrderDelayQueue() {
         Map<String, Object> args = new HashMap<>();
-        args.put("x-message-ttl", ORDER_TIMEOUT_MS);
         args.put("x-dead-letter-exchange", RabbitMQConfig.SECKILL_DLX);
         args.put("x-dead-letter-routing-key", SECKILL_ORDER_TIMEOUT_ROUTING_KEY);
         return new Queue(SECKILL_ORDER_DELAY_QUEUE, true, false, false, args);

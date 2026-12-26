@@ -24,6 +24,9 @@ public class SeckillOrder {
 
     private LocalDateTime createTime;
 
+    /** 支付截止时刻：生产端抢购成功时算好，随消息传递、消费者落库；老订单为 null */
+    private LocalDateTime expireTime;
+
     private LocalDateTime payTime;
 
     private LocalDateTime closeTime;
@@ -36,7 +39,7 @@ public class SeckillOrder {
 
     /**
      * 待支付订单剩余秒数 —— 不是表里的列。
-     * 由 SQL 用 NOW() 和 create_time 现算（两者同源，不受时区配置影响）。
+     * 由 SQL 用 NOW() 与 expire_time 现算（老订单回退到 create_time + timeout）。
      * 只有 status=0（待支付）的订单才有值，其它状态为 null。
      */
     private Long remainSeconds;
