@@ -8,7 +8,7 @@
 ## 怎么做的
 
 1. **用户表** `seckill_user`：username / password(BCrypt 哈希) / email / phone / status / 时间戳，三个唯一键。
-2. **`JwtUtil`**：`generateToken(Long userId)` 签发，`parseUserId(String token)` 验签取 userId。HS512，密钥从 `${jwt.secret}` 读（值在 `.env` 的 `JWT_SECRET`）。`@PostConstruct` 启动时校验密钥长度 ≥32 字节，配错直接启动失败。
+2. **`JwtUtil`**：`generateToken(Long userId)` 签发，`parseUserId(String token)` 验签取 userId。算法不写死——`signWith(getKey())` 按密钥字节数自动选 HS256 / HS384 / HS512（≥32 / ≥48 / ≥64 字节），当前 `.env` 的 `JWT_SECRET` 是 64 字节，所以实际签发 HS512。`@PostConstruct` 只校验密钥 ≥32 字节，配错直接启动失败。
 3. **`UserService`**：`register` 查重 + BCrypt encode + 兜 `DuplicateKeyException`；`login` 查库 + `matches` + 签发 token。两种登录失败返回同一文案，防用户名枚举。
 4. **`LoginInterceptor`**：`preHandle` 里 OPTIONS 直接放行 → 取 `Authorization: Bearer xxx` → 切前缀 → `parseUserId` → 塞 `request.setAttribute("userId", ...)` → 失败走 `reject()` 返回 401。
 5. **`WebConfig`**：拦 `/api/**`，放行 `/api/user/login`、`/api/user/register`、`/api/seckill/goods`、`/api/seckill/goods/**`。
@@ -52,12 +52,12 @@
 
 - **JWT 无法主动失效**：签出去在过期前一直有效。要踢人只能换 `JWT_SECRET`（全员失效）或加 Redis 黑名单（验签后再查一次，退回有状态）。
 - **token 存 localStorage**：简单但受 XSS 影响，属于简化选择，讲稿里要说明。
-- **CORS 仍是 `allowedOriginPatterns("*")`**：`WebCorsConfig` 未收紧，公网部署前要改。
+- **CORS 白名单写死在 `WebConfig.addCorsMappings`**：只放行本地开发的 5173 / 5500 四个源（原 `WebCorsConfig` 已并入 `WebConfig`）。线上前后端同源、不触发跨域，但换端口或另加域名要改代码。
 - **前端守卫不是安全边界**：改 localStorage 或用 curl 都能绕过，真正的门是后端 `LoginInterceptor`。
 
 ## 待办
 
-- [x] `WebCorsConfig` 收紧（已改为只允许本地开发地址，线上同源不需要 CORS）
+- [x] CORS 收紧（`WebConfig` 只允许本地开发地址，线上同源不需要 CORS）
 - [x] `docker-compose.prod.yml` 的 restart 改为 `unless-stopped`
 - [x] 浏览器实测（2026-12-10 本地 5500 通过：登录 → 守卫跳转 → 订单页显示 #3 → Network 带 Authorization → 清 token 后跳登录）
 - [x] 压测脚本适配 token（2026-12-10 完成：`stress_token.py` 注册/登录拿 token，5 个脚本改带 Bearer；2026-12-23 压测实跑通过）

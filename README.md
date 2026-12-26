@@ -336,7 +336,7 @@ public Queue seckillOrderDelayQueue() {
 > **面试说法**：主链路**没有用分布式锁** —— 是把临界区压成一条 Lua 原子指令，从根上不需要锁；
 > 但 SETNX+uuid+Lua 与 Redisson 都亲手写过对照实验，知道锁错在哪（误删别人的锁、过期时间难估）。
 
-> ✅ 这几个 demo 接口（含 `/api/seckill/mq/test`）类上都加了 `@Profile("!cloud")`：本地默认 profile 下可用，线上 cloud profile 下**不注册 Bean、请求直接 404**，不会被外部注册用户拿去发垃圾消息或占满 Tomcat 线程。`/bug` 有 5 秒 sleep、`/reset` 能删 key，只适合本地演示。
+> ✅ 这几个 demo 接口（锁 demo 等）类上都加了 `@Profile("!cloud")`：本地默认 profile 下可用，线上 cloud profile 下**不注册 Bean、请求直接 404**，不会被外部注册用户拿去发垃圾消息或占满 Tomcat 线程。`/bug` 有 5 秒 sleep、`/reset` 能删 key，只适合本地演示。
 
 ---
 
@@ -378,7 +378,6 @@ private static final String ADD_STOCK_LUA =
 | `/api/seckill/order` | GET | `orderNo` | 需要 | 按单号查，校验归属 |
 | `/api/seckill/pay` | POST | `orderNo` | 需要 | 支付（status 0→1） |
 | `/api/seckill/cancel` | POST | `orderNo` | 需要 | 主动取消 + 双写回补 |
-| `/api/seckill/mq/test` | POST | `msg` | 需要 | 演示：MQ 连通性测试——**仅非 cloud profile 存在** |
 | `/api/lock/*` | GET | — | 需要 | 分布式锁 demo（bug/fix/reset）——**仅非 cloud profile 存在** |
 | `/api/mylock/*` | GET | — | 需要 | 手写锁 / Redisson demo——**仅非 cloud profile 存在** |
 

@@ -62,28 +62,22 @@ Authorization: Bearer {{token}}
 POST {{host}}/api/seckill/cancel?orderNo=xxx
 Authorization: Bearer {{token}}
 
-### 10. MQ 发消息测试【演示接口】
-# ⚠️ 会往真实业务队列塞消息。msg 必须是 "userId:goodsId:orderNo" 三段格式，
-#    发 hello 这种字符串会让消费者解析越界 → 重试 3 次 → 灌进死信队列。
-POST {{host}}/api/seckill/mq/test?msg=8888:1:test123
-Authorization: Bearer {{token}}
-
-### 11. 分布式锁 —— BUG 版（超卖 / 锁失效）【演示接口，内含 5 秒 sleep】
+### 10. 分布式锁 —— BUG 版（超卖 / 锁失效）【演示接口，内含 5 秒 sleep】
 GET {{host}}/api/lock/bug
 Authorization: Bearer {{token}}
 
-### 12. 分布式锁 —— 修复版（Lua 校验持有者）【演示接口，内含 5 秒 sleep】
+### 11. 分布式锁 —— 修复版（Lua 校验持有者）【演示接口，内含 5 秒 sleep】
 GET {{host}}/api/lock/fix
 Authorization: Bearer {{token}}
 
-### 13. 重置锁演示用的库存【演示接口】
+### 12. 重置锁演示用的库存【演示接口】
 GET {{host}}/api/lock/reset
 Authorization: Bearer {{token}}
 
-### 14. 手写锁 fix【演示接口，内含 sleep】
+### 13. 手写锁 fix【演示接口，内含 sleep】
 GET {{host}}/api/mylock/fix
 Authorization: Bearer {{token}}
 
-### 15. Redisson 锁【演示接口，内含 sleep】
+### 14. Redisson 锁【演示接口，内含 sleep】
 GET {{host}}/api/mylock/redisson
 Authorization: Bearer {{token}}
