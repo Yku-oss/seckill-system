@@ -36,10 +36,10 @@ flowchart TB
     R -->|未开始/已结束/售罄| E3[400 业务拒绝]
     R -->|成功| D[④ MySQL 兜底扣减<br/>条件更新防超卖]
     D -->|rows=0| E4[400 库存不足]
-    D -->|扣减成功| MQ[⑤ 发 MQ 消息<br/>带完整面单]
+    D -->|扣减成功| MQ[⑤ 发订单消息<br/>带完整面单]
     MQ --> Q1[(订单队列)]
-    MQ --> Q2[(延迟队列<br/>TTL 30min)]
-    Q1 --> OC[OrderConsumer<br/>异步落单]
+    Q1 --> OC[OrderConsumer<br/>异步落单 + 发延迟消息]
+    OC --> Q2[(延迟队列<br/>消息级 TTL)]
     Q2 -->|过期变死信| DLX[死信交换机]
     DLX --> TC[OrderTimeoutConsumer<br/>超时取消 + 双写回补]
     OC --> DB[(MySQL)]
@@ -141,7 +141,7 @@ Lua 保证「读令牌 → 判断 → 扣令牌」是原子的，并发下不会
 rabbitTemplate.convertAndSend(
         "",                                  // 默认交换机
         RabbitMQConfig.SECKILL_ORDER_QUEUE,  // routingKey = 队列名
-        body,                                // "userId:goodsId:orderNo"
+        body,                                // "userId:goodsId:orderNo:expireAt"
         new SeckillCorrelationData(orderNo + ":order", body,
                 "", RabbitMQConfig.SECKILL_ORDER_QUEUE));  // 消息身份证 + 完整面单
 ```
@@ -191,26 +191,39 @@ public class MqConfirmCallback implements RabbitTemplate.ConfirmCallback {
 
 ### 6. 订单超时自动取消（延迟队列）
 
-用 TTL 加死信队列实现，没有引入额外插件。
+用消息级 TTL 加死信队列实现，没有引入额外插件。支付截止时刻 `expireAt = 抢购成功时刻 + seckill.order.timeout-ms` 只算一次，作为消息体第 4 段（`userId:goodsId:orderNo:expireAt`）往下传。
+
+延迟队列本身不设 TTL，每条消息发送时在 `expiration` 属性上写 `expireAt - 当前时间`。延迟消息由 `OrderConsumer` 落单成功后发出，主链路只发一条订单消息。
 
 ```java
+// OrderTimeoutMQConfig：延迟队列只绑死信路由，不再有 x-message-ttl
 @Bean
 public Queue seckillOrderDelayQueue() {
     Map<String, Object> args = new HashMap<>();
-    args.put("x-message-ttl", ORDER_TIMEOUT_MS);                        // 30 分钟
-    args.put("x-dead-letter-exchange", RabbitMQConfig.SECKILL_DLX);     // 过期去死信交换机
+    args.put("x-dead-letter-exchange", RabbitMQConfig.SECKILL_DLX);
     args.put("x-dead-letter-routing-key", SECKILL_ORDER_TIMEOUT_ROUTING_KEY);
     return new Queue(SECKILL_ORDER_DELAY_QUEUE, true, false, false, args);
 }
 ```
 
+```java
+// OrderConsumer：落单后发延迟消息，TTL 按 expireAt 现算
+long ttl = Math.max(1, expireAt - System.currentTimeMillis());
+rabbitTemplate.convertAndSend(exchange, routingKey, body, msg -> {
+    msg.getMessageProperties().setExpiration(String.valueOf(ttl));
+    return msg;
+}, cd);
+```
+
 **流程**：
 
 ```
-下单 → 发延迟消息 → 延迟队列（无消费者，等 30 分钟）
-  → 过期变死信 → seckill.dlx → 超时处理队列
+抢购成功 → 发订单消息 → OrderConsumer 落单 → 发延迟消息（TTL = expireAt - now）
+  → 延迟队列（无消费者，TTL 到期变死信）→ seckill.dlx → 超时处理队列
   → OrderTimeoutConsumer：查订单 → status=0 才取消，并做 DB 和 Redis 双回补
 ```
+
+**兜底**：`OrderTimeoutSweepTask` 每 5 分钟扫一次 `status=0 AND expire_time < NOW()` 的订单，直接取消并补偿。解决的是订单已落库、但延迟消息没发出去或没被消费的情况。
 
 **为什么消费者还要再查一次订单状态？**
 消息是 30 分钟前发的，这段时间里用户可能已经付款了，所以消费者要先看当前状态：
@@ -235,7 +248,7 @@ public Queue seckillOrderDelayQueue() {
 
 不预热的话，第一个请求打到 Redis 时 key 不存在，Lua 会直接返回 `-1`。
 
-> 当前的预热是全表读订单，只 put 不先删：能补回丢失的标记，但清不掉已经失效的残留标记。
+> 启动时的全量预热在 `StockPreheatService.preheatAll`。对账任务每轮还会先调 `ensureWarm`，用 `SETNX` / `HSETNX` 只补缺失、不覆盖已有值，标记 Hash 整个丢了就按订单表重建。这样 Redis 单独重启过，库存 key 也能自己补回来。
 
 ---
 
@@ -245,7 +258,7 @@ public Queue seckillOrderDelayQueue() {
 
 - **支付**：`makePaid(orderNo, userId)` 把 `user_id` 下沉到 SQL 的 `WHERE ... AND status=0`，归属校验和影响行数判断合在一条语句里。
 - **主动取消**：先 `selectByOrderNo` 判归属，再条件取消，然后 **DB + Redis 双回补库存**。
-- **我的订单**：按 token 里的 userId 查询；`remainSeconds` 由 SQL 用 `NOW()` 与 `create_time` 同源算出，前端只负责每秒递减。
+- **我的订单**：按 token 里的 userId 查询；`remainSeconds` 由 SQL 用 `NOW()` 和 `expire_time` 相减算出，老订单没有 `expire_time` 时用 `create_time + timeout` 兜底，前端只负责每秒递减。
 
 > 时间差一律交给 MySQL 的 `NOW()` 和表里的时间字段算，不把 JVM 的 `LocalDateTime.now()` 混进来，两个时刻出自同一个时钟，时区怎么配都不影响差值。
 > 前端拿到的 `LocalDateTime` 字符串不带时区，会按浏览器本地时区解析，跨时区会有偏移，这是已知限制。
@@ -404,7 +417,7 @@ cp .env.example .env
 # 1. 启动依赖容器（MySQL 3307 / Redis 6380 / RabbitMQ 5672）
 docker compose up -d mysql redis rabbitmq
 
-# 2. 编译打包（会自动跑 9 条单元测试：JwtUtil / MQ 兜底 / 补偿幂等，不需要连中间件）
+# 2. 编译打包（会自动跑 37 条单元测试：JwtUtil / 发送兜底 / 补偿 / 主链路 / OrderConsumer / MqFailRetryTask / 超时兜底扫描，不需要连中间件）
 mvn clean package
 
 # 3. 启动应用（在 IDEA 里跑，连 3307/6380）
@@ -459,7 +472,11 @@ seckill/
 │   │   ├── UserController.java          # 注册 / 登录
 │   │   └── LockDemoController.java, MyLockController.java  # 教学 demo
 │   ├── service/
-│   │   ├── SeckillService.java          # 核心业务 + 4 段 Lua 脚本
+│   │   ├── SeckillService.java          # 交易编排（主链路顺序 + 业务码 + MQ 发送兜底）
+│   │   ├── SeckillQueryService.java     # 只读查询：商品列表 / 详情、订单
+│   │   ├── RedisScriptRepository.java   # 5 段 Lua 脚本 + 语义方法
+│   │   ├── StockCompensationService.java # 撤回与回补（按 orderNo 幂等）
+│   │   ├── SeckillRateLimitPolicy.java  # 令牌桶档位（背压可动态调整）
 │   │   └── UserService.java             # 注册 / 登录 + BCrypt
 │   ├── interceptor/LoginInterceptor.java
 │   ├── util/JwtUtil.java
@@ -467,15 +484,19 @@ seckill/
 │   │   ├── SeckillGoodsMapper.java
 │   │   ├── SeckillOrderMapper.java
 │   │   ├── SeckillUserMapper.java
+│   │   ├── SeckillCompensationMapper.java
 │   │   └── MqFailLogMapper.java
-│   ├── entity/                          # Goods / Order / User / MqFailLog + dto/vo
-│   ├── config/                          # MQ 拓扑、两个回调、CORS、拦截器注册
+│   ├── entity/                          # Goods / Order / User / MqFailLog / Compensation + dto/vo
+│   ├── config/                          # TimeConfig / WebConfig（拦截器 + CORS）
+│   │   └── mq/                          # MQ 拓扑、两个回调、面单
 │   ├── consumer/                        # 异步落单 / 超时取消
-│   ├── task/                            # 库存对账 / MQ 失败重投
-│   ├── runner/StockPreheatRunner.java   # 库存预热 + 标记重建
-│   └── common/                          # Result / 全局异常
+│   ├── task/                            # 库存对账 / MQ 失败重投 / 背压 / 超时兜底扫表
+│   ├── runner/                          # StockPreheatRunner + StockPreheatService（预热 + 重建）
+│   └── common/                          # Result / 全局异常 / HTTP 状态映射
+├── src/test/java/                       # 37 条纯 Mockito 单测
 ├── src/main/resources/application*.yml  # 本机 / 单容器 / 云端三套 profile
 ├── sql/init.sql, seckilluser.sql        # 建表 + 初始数据
+├── migration/                           # 老库补丁脚本（expire_time / 索引 / 补偿表 / order_no 加宽）
 ├── docs/全流程导图.md                    # 一次请求的完整拆解
 ├── docs/features/auth-jwt.md            # JWT 功能进度与验收记录
 ├── 审查/项目全景与代码审查-2026-12-05.md  # 38 条静态审查问题清单（只读结论）
@@ -511,15 +532,20 @@ CREATE TABLE seckill_goods (
 -- 2. 订单：两个唯一键分别兜「一人一单」和「消息重投幂等」
 CREATE TABLE seckill_order (
     id          BIGINT PRIMARY KEY AUTO_INCREMENT,
-    order_no    VARCHAR(32) NOT NULL,        -- UUID 去横线，32 位
+    order_no    VARCHAR(40) NOT NULL,        -- yku + 32 位 UUID
     user_id     BIGINT NOT NULL,
     goods_id    BIGINT NOT NULL,
-    status      TINYINT DEFAULT 0,           -- 0待支付 1已支付 2已取消
+    status      TINYINT DEFAULT 0,           -- 0待支付 1已支付 2已取消 3已关闭
     create_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+    expire_time DATETIME DEFAULT NULL,       -- 支付截止时刻（抢购成功时刻 + 超时配置）
     pay_time    DATETIME DEFAULT NULL,
     close_time  DATETIME DEFAULT NULL,
     UNIQUE KEY uk_user_goods (user_id, goods_id),
-    UNIQUE KEY uk_order_no (order_no)
+    UNIQUE KEY uk_order_no (order_no),
+    KEY idx_user_id_id (user_id, id),        -- 我的订单分页：过滤 + 排序都走索引
+    KEY idx_goods_status (goods_id, status),
+    KEY idx_goods_create_time (goods_id, create_time),
+    KEY idx_status_expire (status, expire_time)  -- 超时兜底扫描
 );
 
 -- 3. MQ 失败消息（生产者侧兜底，confirm/returns 失败时队列和 DLQ 都没有）
@@ -557,7 +583,7 @@ CREATE TABLE seckill_user (
 -- 5. 库存补偿流水：按 orderNo 判完成，超时取消 / 重复购买两条回补路径共用的幂等锚点
 --    为什么单独建表、不在订单表加字段：重复购买撞 uk_user_goods 那单根本没落库，订单表无行可标记
 CREATE TABLE seckill_compensation (
-    order_no    VARCHAR(32) PRIMARY KEY,     -- 幂等锚点
+    order_no    VARCHAR(40) PRIMARY KEY,     -- 幂等锚点
     goods_id    BIGINT NOT NULL,
     db_done     TINYINT NOT NULL DEFAULT 0,  -- DB 库存是否已回补（条件 UPDATE 抢占）
     create_time DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -566,8 +592,13 @@ CREATE TABLE seckill_compensation (
 ```
 
 > `mq_fail_log` 只在 `init.sql` 里定义一次。旧的 `create_mq_fail_log.sql` 因为带 `DROP TABLE` 又没有 `USE seckill`，已经删掉了，避免 initdb 目录下重复建表。
-> 已经部署过的老库要补 `seckill_compensation` 表，执行 `migration/create_compensation.sql`（`CREATE TABLE IF NOT EXISTS`，可以重复跑）。
-> 还要补订单表的 3 个查询索引，执行 `migration/add_order_indexes.sql`（重复执行会报 duplicate key name，说明已经建好了，忽略即可）。
+> 已经部署过的老库要手动跑 `migration/` 下的脚本（`sql/` 只在首次建卷时执行）：
+> - `create_compensation.sql`：补 `seckill_compensation` 表（`CREATE TABLE IF NOT EXISTS`，可以重复跑）
+> - `add_order_indexes.sql`：补订单表查询索引（重复执行会报 duplicate key name，说明已经存在，忽略即可）
+> - `widen_order_no.sql`：`order_no` 从 32 位加宽到 40 位（现在带 `yku` 前缀）
+> - `add_order_expire_time.sql`：补 `expire_time` 列并回填老订单
+> - `add_status_expire_index.sql`：补 `idx_status_expire`，给超时兜底扫描用
+>
 > 这些补丁脚本放在 `migration/` 而不是 `sql/`，因为 `sql/` 整个挂在 `docker-entrypoint-initdb.d` 下，补丁脚本会在新库建表之前执行然后报错。
 
 ---
@@ -622,11 +653,21 @@ wrk -t2 -c100 -d10s -s wrk_stat.lua  http://127.0.0.1
 | 成功数 == 售出数 | 返回值与实际一致 |
 | 成功数 == 落单数 | MQ 异步落单无丢失 |
 
-### 实测结果（JWT 改造前）
+### 压测结果
 
 > 最早记录的 508 QPS 是 Python 客户端本身的上限，已经作废。
-> 后来用 wrk 实测：健康并发 142 QPS，平均 210ms，零超时（2 核 2G 服务器、库存 5000、走完整下单链路）。
-> 瓶颈在同一行库存 `UPDATE` 的排他锁上，请求只能串行排队，占满了 Tomcat 工作线程，不是令牌桶限速导致的。
+> 线上 2 核 2G 服务器上用 wrk 跑过：健康并发 142 QPS，平均 210ms，零超时（库存 5000，走完整下单链路）。瓶颈在同一行库存 `UPDATE` 的排他锁上，请求只能串行排队，占满 Tomcat 工作线程，不是令牌桶限速导致的。
+
+2026-12-23 在本机做了一组对照：同一份代码，只删掉主链路的 `@Transactional`，四档并发各跑一次（`wrk -t1`，token 和库存都大于总请求数，每轮前等队列排空）：
+
+| 并发 | 删事务前 QPS | 删事务后 QPS | 前延迟 | 后延迟 |
+|---|---|---|---|---|
+| c10 | 157.0 | 188.2 | 63 ms | 57 ms |
+| c30 | 181.8 | 222.3 | 163 ms | 134 ms |
+| c50 | 180.1 | 225.9 | 272 ms | 205 ms |
+| c100 | 167.1 | 233.9 | 579 ms | 417 ms |
+
+本机吞吐封顶在 234 QPS 左右，`1/234 ≈ 4.3ms` 就是单次扣减被行锁串行化后的服务时间。延迟随并发线性上涨、吞吐不动，说明请求都在排队。之前出现过 c50 低于 c30 的情况，删事务后消失，原因是事务把行锁持有时间拖长了。
 
 **不限流模式：100 并发抢 50 件库存**
 
