@@ -49,6 +49,4 @@ frontend/超链接.html
 frontend/src/练习*.js
 frontend/src/exrcise.vue
 
-# 个人准备材料（不公开）
-讲稿.md
-实操升级计划.md
+# 个人准备材料（不公开）—— 已统一收进 gitignore 的 后端笔记/ 目录

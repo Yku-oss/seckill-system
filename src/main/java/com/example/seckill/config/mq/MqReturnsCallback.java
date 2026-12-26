@@ -1,4 +1,4 @@
-package com.example.seckill.config;
+package com.example.seckill.config.mq;
 
 import com.example.seckill.entity.MqFailLog;
 import com.example.seckill.mapper.MqFailLogMapper;

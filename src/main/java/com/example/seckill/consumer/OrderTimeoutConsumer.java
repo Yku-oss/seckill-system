@@ -1,6 +1,6 @@
 package com.example.seckill.consumer;
 
-import com.example.seckill.config.OrderTimeoutMQConfig;
+import com.example.seckill.config.mq.OrderTimeoutMQConfig;
 import com.example.seckill.entity.SeckillOrder;
 import com.example.seckill.mapper.SeckillOrderMapper;
 import com.example.seckill.service.StockCompensationService;

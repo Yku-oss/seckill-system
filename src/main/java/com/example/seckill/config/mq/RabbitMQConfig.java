@@ -1,4 +1,4 @@
-package com.example.seckill.config;
+package com.example.seckill.config.mq;
 
 import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.BindingBuilder;

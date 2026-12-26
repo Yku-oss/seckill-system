@@ -1,6 +1,6 @@
 package com.example.seckill.task;
 
-import com.example.seckill.config.RabbitMQConfig;
+import com.example.seckill.config.mq.RabbitMQConfig;
 import com.rabbitmq.client.AMQP;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import java.util.Map;

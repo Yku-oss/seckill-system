@@ -34,9 +34,6 @@ public class SeckillController {
         return seckillService.doSeckillByRedis(userId, goodsId);
     }
 
-    // ⚠️ MQ 测试接口已迁到 MqTestController（@Profile("!cloud")）
-    // 原因：它可直接伪造订单消息灌进业务队列，公网环境必须关闭；本地开发仍可用。
-
     @GetMapping("/goods")
     public Result<?> listGoods(){
         return seckillQueryService.selectAllGoods();

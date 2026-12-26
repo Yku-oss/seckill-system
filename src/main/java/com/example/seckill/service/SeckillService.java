@@ -3,10 +3,8 @@ package com.example.seckill.service;
 import java.util.UUID;
 import java.time.Clock;
 
-import com.example.seckill.config.OrderTimeoutMQConfig;
-import com.example.seckill.config.RabbitMQConfig;
-import com.example.seckill.config.SeckillCorrelationData;
-import com.example.seckill.config.TimeConfig;
+import com.example.seckill.config.mq.RabbitMQConfig;
+import com.example.seckill.config.mq.SeckillCorrelationData;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Value;
@@ -135,18 +133,12 @@ public Result<?> doSeckillByRedis(Long userId, Long goodsId) {
 
 
 
-    // 订单消息（异步落单）+ 延迟消息（30 分钟后超时取消）两条都走 sendWithFallback：
+    // 订单消息（异步落单）走 sendWithFallback：
     // 同步发送抛异常时不往外抛，而是落 mq_fail_log 由重投任务补发。
     // 这样 DB 事务正常提交、Redis 预减保持不变，订单靠重投最终落库，三处数据一致。
     sendWithFallback("", RabbitMQConfig.SECKILL_ORDER_QUEUE,
             body, orderNo + ":order");
 
-    // 延迟消息：TTL = 截止时刻 - 发送此刻；消息级 TTL，不再依赖队列声明的 x-message-ttl。
-    // 重投时由 MqFailRetryTask 用 body 里的 expireAt 重新算，body 本身不变。
-    long delayTtl = Math.max(1, expireAt - clock.millis());
-    sendWithFallback(OrderTimeoutMQConfig.SECKILL_DELAY_EXCHANGE,
-            OrderTimeoutMQConfig.SECKILL_ORDER_DELAY_ROUTING_KEY,
-            body, orderNo + ":delay", delayTtl);
 
     long t4 = clock.millis();
     log.info("耗时拆解: Redis={}ms, DB={}ms, MQ={}ms, 总={}ms",
@@ -155,11 +147,7 @@ public Result<?> doSeckillByRedis(Long userId, Long goodsId) {
     return Result.success(new SeckillResult(orderNo, "抢购成功，订单处理中"));
 }
 
-    /** 普通消息（不设 TTL）—— 订单消息走这个 */
-    // 思路就是先正常发送消息，然后再调用的方法中，再发送延迟消息，顺便还可以保证发送的消息不会缺失部分信息
-    private void sendWithFallback(String exchange, String routingKey, String body, String id) {
-        sendWithFallback(exchange, routingKey, body, id, null);
-    }
+
 
     /**
      * 发 MQ 消息，同步发送异常时落 mq_fail_log 兜底（B1 / K6 缺口修复）
@@ -188,24 +176,13 @@ public Result<?> doSeckillByRedis(Long userId, Long goodsId) {
      * @param routingKey  路由键（默认交换机下=队列名）
      * @param body        消息体 "userId:goodsId:orderNo:expireAt"
      * @param id          CorrelationData 身份证，用于日志和重投定位
-     * @param ttlMs       消息级 TTL（毫秒）；null = 不设（订单消息），非 null = 延迟消息
      */
     // 同步进行发送信息
     private void sendWithFallback(String exchange, String routingKey, String body,
-                                  String id, Long ttlMs) {
+                                  String id) {
         try {
-            // 自己创建的变量，用于面单，发送消息后会查看缺失什么
             SeckillCorrelationData cd = new SeckillCorrelationData(id, body, exchange, routingKey);
-            if (ttlMs == null) {
-                // 普通消息：不设过期时间
-                rabbitTemplate.convertAndSend(exchange, routingKey, body, cd);
-            } else {
-                // 延迟消息：TTL 放消息属性，随消息进队列，不进 body
-                rabbitTemplate.convertAndSend(exchange, routingKey, body, message -> {
-                    message.getMessageProperties().setExpiration(String.valueOf(ttlMs));
-                    return message;
-                }, cd);
-            }
+            rabbitTemplate.convertAndSend(exchange, routingKey, body, cd);
         } catch (Exception e) {
             // 同步发送就失败（建连超时/ broker 宕机）——confirm/returns 都不会触发，
             // 只能在这里落库，交给 MqFailRetryTask 重投。绝不能让异常冒出去触发 DB 回滚。
@@ -265,9 +242,4 @@ public Result<?> doSeckillByRedis(Long userId, Long goodsId) {
         stockCompensationService.compensate(orderNo, order.getGoodsId());
         return Result.success("取消成功");
     }
-        // 消息队列（保留给 /mq/test 接口做连通性测试）
-        public void sendOrderMessage(String orderNo) {
-            rabbitTemplate.convertAndSend(RabbitMQConfig.SECKILL_ORDER_QUEUE, orderNo);
-        }
-
 }

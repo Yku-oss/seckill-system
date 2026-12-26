@@ -1,6 +1,6 @@
 package com.example.seckill.task;
 
-import com.example.seckill.config.RabbitMQConfig;
+import com.example.seckill.config.mq.RabbitMQConfig;
 import com.example.seckill.service.SeckillRateLimitPolicy;
 import com.rabbitmq.client.AMQP;
 import lombok.RequiredArgsConstructor;

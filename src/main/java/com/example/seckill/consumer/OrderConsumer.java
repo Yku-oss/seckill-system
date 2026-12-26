@@ -1,10 +1,13 @@
 package com.example.seckill.consumer;
 
-import com.example.seckill.config.RabbitMQConfig;
+import com.example.seckill.config.mq.OrderTimeoutMQConfig;
+import com.example.seckill.config.mq.RabbitMQConfig;
+import com.example.seckill.config.mq.SeckillCorrelationData;
 import com.example.seckill.entity.SeckillOrder;
 import com.example.seckill.mapper.SeckillOrderMapper;
 import com.example.seckill.service.StockCompensationService;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Component;
@@ -27,15 +30,38 @@ public class OrderConsumer {
 
     private final SeckillOrderMapper orderMapper;
     private final StockCompensationService stockCompensationService;
+    private final RabbitTemplate rabbitTemplate;
+
 
     @Value("${seckill.mq.fail-test:false}")
     private boolean failTest;
 
     public OrderConsumer(SeckillOrderMapper orderMapper,
-                         StockCompensationService stockCompensationService) {
+                         StockCompensationService stockCompensationService, RabbitTemplate rabbitTemplate) {
         this.orderMapper = orderMapper;
         this.stockCompensationService = stockCompensationService;
+        this.rabbitTemplate = rabbitTemplate;
     }
+
+
+    private void sendDelayMessage(String body, Long expireAt){
+
+        String orderNo = body.split(":")[2];
+        long now = System.currentTimeMillis();
+        long deadline = (expireAt != null) ? expireAt : now + OrderTimeoutMQConfig.ORDER_TIMEOUT_MS;
+        long ttl = Math.max(1, deadline - now);
+        String exchange = OrderTimeoutMQConfig.SECKILL_DELAY_EXCHANGE;
+        String routingKey = OrderTimeoutMQConfig.SECKILL_ORDER_DELAY_ROUTING_KEY;
+        SeckillCorrelationData cd = new SeckillCorrelationData(
+                orderNo + ":delay", body, exchange, routingKey);
+        rabbitTemplate.convertAndSend(exchange, routingKey, body, msg -> {
+            msg.getMessageProperties().setExpiration(String.valueOf(ttl));
+            return msg;
+        }, cd);
+        log.info("【延迟消息】已发送：orderNo={}, ttl={}ms", orderNo, ttl);
+
+    }
+
 
     @RabbitListener(queues = RabbitMQConfig.SECKILL_ORDER_QUEUE)
     public void consume(String message) {
@@ -45,6 +71,9 @@ public class OrderConsumer {
         Long userId = Long.valueOf(parts[0]);
         Long goodsId = Long.valueOf(parts[1]);
         String orderNo = parts[2];
+        // 兼容 3 段老消息：没有 expireAt 时交给 sendDelayMessage 用默认超时兜底。
+        // 直接取 parts[3] 会数组越界 → 老消息每次消费都失败 → 重试 3 次后进 DLQ。
+        Long expireAt = parts.length >= 4 ? Long.valueOf(parts[3]) : null;
 
         // 测试开关：故意失败，用于验证「重试 → 死信队列」链路
         // 必须放在落库【之前】，否则数据会脏（重试会重复插入）
@@ -74,7 +103,7 @@ public class OrderConsumer {
         //   ② 网络抖动导致 ack 丢失
         //
         // ⚠️ 不处理会怎样？
-        //   insert 撞上 uk_order_no 唯一键 → 抛 DuplicateKeyException
+        //   insert 撞上 uk_order_no 唯一键 → 直接进行return
         //   → 被 Spring AMQP 当成"消费失败" → 内存重试 3 次 → 3 次都撞唯一键
         //   → 消息进死信队列 seckill.order.dlq
         //   数据没错，但一条本该"静默跳过"的消息变成了死信告警，污染 DLQ。
@@ -95,7 +124,11 @@ public class OrderConsumer {
             //    这只看数据事实，不依赖异常文案。
             SeckillOrder existing = orderMapper.selectByOrderNo(orderNo);
             if (existing != null) {
-                log.info("订单已存在，幂等跳过（uk_order_no）：orderNo={}", orderNo);
+                // 订单已落过库 = 上一次消费没走完（延迟消息可能还没发）或单纯重复投递。
+                // ⚠️ 这里不能 return —— A 方案的核心就是把「落单」和「注册超时」放在同一个
+                //    ack 保护区里：上次若死在发延迟消息之前，靠这次重投补上。
+                //    重复发延迟消息无害，OrderTimeoutConsumer 按订单状态幂等。
+                log.info("订单已存在，幂等跳过落库（uk_order_no），继续补发延迟消息：orderNo={}", orderNo);
             } else {
                 // 查不到这个 orderNo → 只能是撞了 uk_user_goods（重复购买）→ 回补
                 // 走可重入补偿单元：按 orderNo 判完成，DB/Redis 各自幂等。
@@ -103,10 +136,10 @@ public class OrderConsumer {
                 // 以为补过了、其实没补；TTL 1 天后过期重投 → 又重复补。换成完成标记彻底解决。
                 stockCompensationService.compensate(orderNo, goodsId);
                 log.warn("用户重复购买，已回补库存（DB + Redis）：goodsId={}, orderNo={}", goodsId, orderNo);
+                return;   // ← 这一单没落成，没有超时可注册，直接 ack
             }
-            return;   // ← 关键：return 而不是 throw，让框架 ack 掉这条消息
         }
-
+        sendDelayMessage(message, expireAt);
         log.info("【MQ异步落单】orderNo={}, userId={}, goodsId={}", orderNo, userId, goodsId);
     }
 

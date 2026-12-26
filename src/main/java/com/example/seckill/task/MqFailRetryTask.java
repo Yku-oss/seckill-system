@@ -1,15 +1,18 @@
 package com.example.seckill.task;
 
-import com.example.seckill.config.OrderTimeoutMQConfig;
-import com.example.seckill.config.SeckillCorrelationData;
+import com.example.seckill.config.mq.OrderTimeoutMQConfig;
+import com.example.seckill.config.mq.SeckillCorrelationData;
 import com.example.seckill.entity.MqFailLog;
 import com.example.seckill.mapper.MqFailLogMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.amqp.AmqpException;
+import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 /**
  * MQ 失败消息重投任务 —— 补上「mq_fail_log 表」的最后一环
@@ -90,8 +93,10 @@ public class MqFailRetryTask {
      *
      * 面单三要素：exchange + routingKey + body —— 缺 routingKey 就无法定位队列，只能转人工。
      *
-     * 注意：convertAndSend 返回 void，返回时只代表"字节写进了 socket"。
-     *   所以这里的"成功"准确说是"已重投"，broker 是否收下要看下一次 confirm 回调。
+     * 面单还带 failLogId：confirm 回调看到它就知道「这条是重投」，不会重复 insert 一条新记录。
+     *
+     * I10：成功判据换成 publisher confirm —— 发送后用 cd.getFuture().get(3s) 等 broker 回执，
+     *   ack 才 markSuccess；nack / 超时 / 同步异常都算失败，由本方法自己记一次账。
      *   后续消费失败会走原有的重试 + 死信链路，那时归 DLQ 管。
      */
     private void doRetry(MqFailLog item) {
@@ -101,9 +106,16 @@ public class MqFailRetryTask {
         String routingKey = item.getRoutingKey();
         Object messageBody = item.getMessageBody();
         String exchangeName = item.getExchangeName();
+        // returns 回调拿不到 CorrelationData（协议限制），落库时 correlation_id 为 NULL；
+        // 但 CorrelationData 的 id 不允许为空，否则构造就抛 IllegalArgumentException。
+        // 用失败记录的主键补一个稳定 id（confirm 回调对 failLogId 非空的消息本来就短路）。
+        String correlationId = item.getCorrelationId();
+        if (correlationId == null || correlationId.isBlank()) {
+            correlationId = "failLog-" + item.getId();
+        }
         // 创建一个对象，一起发送，防止第二次重试的时候丢掉信息
         SeckillCorrelationData cd = new SeckillCorrelationData(
-                item.getCorrelationId(), item.getMessageBody(), exchangeName, routingKey);
+                correlationId, item.getMessageBody(), exchangeName, routingKey,item.getId());
 
 
         if (routingKey == null || routingKey.isBlank()) {
@@ -122,20 +134,37 @@ public class MqFailRetryTask {
 
         // 默认交换机用 "" 表示，统一走带 exchange 的重载，少一层分支
         String exchange = (exchangeName == null || exchangeName.isBlank()) ? "" : exchangeName;
-        if (delayTtl == null) {
-            rabbitTemplate.convertAndSend(exchange, routingKey, messageBody, cd);
-        } else {
-            rabbitTemplate.convertAndSend(exchange, routingKey, messageBody, message -> {
-                message.getMessageProperties().setExpiration(String.valueOf(delayTtl));
-                return message;
-            }, cd);
+
+        // 发送 + 等回执必须放在同一个 try 里：失败只有这一个出口（catch），
+        // 不会出现「内层记一次、外层再记一次」导致 retry_count 一次 +2。
+        try {
+            if (delayTtl == null) {
+                rabbitTemplate.convertAndSend(exchange, routingKey, messageBody, cd);
+            } else {
+                rabbitTemplate.convertAndSend(exchange, routingKey, messageBody, message -> {
+                    message.getMessageProperties().setExpiration(String.valueOf(delayTtl));
+                    return message;
+                }, cd);
+            }
+
+            // convertAndSend 返回 void，只代表字节写进了 socket；真正的成败看 broker 的 publisher confirm。
+            // getFuture() 只有三种结局：ack（isAck=true）、nack（isAck=false）、broker 不说话（超时）。
+            // 3 秒是「broker 半死不活」的止损线 —— 正常回执是毫秒级。
+            CorrelationData.Confirm c = cd.getFuture().get(3, TimeUnit.SECONDS);
+            if (!c.isAck()) {
+                throw new AmqpException("broker nack: " + c.getReason());
+            }
+
+            failLogMapper.markSuccess(item.getId());
+            log.info("【重投任务】已重投（已确认），id={}, 交换机={}, 路由={}, ttl={}, 信息={}", item.getId(),
+                    (exchange.isEmpty() ? "默认" : exchange),
+                    routingKey, (delayTtl == null ? "无" : delayTtl), messageBody);
+        } catch (Exception e) {
+            // 同步发送异常 / nack / confirm 超时，全部在这里记一次账。
+            // 不要再往外抛：外层 retryFailedMessages 还有一层 catch，抛出去会重复记账。
+            safeMarkRetryFailed(item.getId());
+            log.warn("【重投任务】未确认，id={}", item.getId(), e);
         }
-
-        failLogMapper.markSuccess(item.getId());
-
-        log.info("【重投任务】已重投，id={}, 交换机={}, 路由={}, ttl={}, 信息={}", item.getId(),
-                (exchange.isEmpty() ? "默认" : exchange),
-                routingKey, (delayTtl == null ? "无" : delayTtl), messageBody);
     }
 
     /**

@@ -1,4 +1,4 @@
-package com.example.seckill.config;
+package com.example.seckill.config.mq;
 
 import org.springframework.amqp.rabbit.connection.CorrelationData;
 
@@ -40,12 +40,22 @@ public class SeckillCorrelationData extends CorrelationData {
     /** 路由键；默认交换机下等于队列名 */
     private final String routingKey;
 
+    private final Long failLogId;
+
     public SeckillCorrelationData(String id, String payload, String exchange, String routingKey) {
+
+        this(id, payload, exchange, routingKey, null);
+    }
+
+    public SeckillCorrelationData(String id, String payload, String exchange, String routingKey, Long failLogId) {
         super(id);   // id 仍然保留：日志和 mq_fail_log.correlation_id 靠它定位
         this.payload = payload;
         this.exchange = exchange;
         this.routingKey = routingKey;
+        this.failLogId = failLogId;
+
     }
+
 
     public String getPayload() {
         return payload;
@@ -57,5 +67,9 @@ public class SeckillCorrelationData extends CorrelationData {
 
     public String getRoutingKey() {
         return routingKey;
+    }
+
+    public Long getFailLogId() {
+        return failLogId;
     }
 }

@@ -1,4 +1,4 @@
-package com.example.seckill.config;
+package com.example.seckill.config.mq;
 
 import com.example.seckill.entity.MqFailLog;
 import com.example.seckill.mapper.MqFailLogMapper;
@@ -36,6 +36,7 @@ public class MqConfirmCallback implements RabbitTemplate.ConfirmCallback {
     private final RabbitTemplate rabbitTemplate;
     private final MqFailLogMapper failLogMapper;
 
+
     public MqConfirmCallback(RabbitTemplate rabbitTemplate, MqFailLogMapper failLogMapper) {
         this.rabbitTemplate = rabbitTemplate;
         this.failLogMapper = failLogMapper;
@@ -56,6 +57,10 @@ public class MqConfirmCallback implements RabbitTemplate.ConfirmCallback {
 
     @Override
     public void confirm(@Nullable CorrelationData correlationData, boolean ack, @Nullable String cause) {
+        if (correlationData instanceof SeckillCorrelationData scd && scd.getFailLogId() != null) {
+            return;   // 重投消息的状态由 MqFailRetryTask 自己记，这里不 insert
+        }
+
         // ⚠️ correlationData 可能为 null（框架内部消息不带），必须判空
         String id = correlationData != null ? correlationData.getId() : "无ID";
 

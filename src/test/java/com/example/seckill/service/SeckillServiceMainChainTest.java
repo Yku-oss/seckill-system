@@ -2,17 +2,13 @@ package com.example.seckill.service;
 
 import com.example.seckill.common.Result;
 import com.example.seckill.common.SeckillResult;
-import com.example.seckill.config.OrderTimeoutMQConfig;
-import com.example.seckill.config.RabbitMQConfig;
+import com.example.seckill.config.mq.RabbitMQConfig;
 import com.example.seckill.entity.SeckillOrder;
 import com.example.seckill.mapper.MqFailLogMapper;
 import com.example.seckill.mapper.SeckillGoodsMapper;
 import com.example.seckill.mapper.SeckillOrderMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
-import org.springframework.amqp.core.Message;
-import org.springframework.amqp.core.MessageBuilder;
 import org.springframework.amqp.core.MessagePostProcessor;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
@@ -151,7 +147,7 @@ class SeckillServiceMainChainTest {
     }
 
     @Test
-    void success_shouldDeductDb_andSendOrderAndDelayMessages() {
+    void success_shouldDeductDb_andSendOrderMessageOnly() {
         givenLuaGateReturns(1L);
         when(goodsMapper.deductStock(GOODS_ID)).thenReturn(1);
 
@@ -163,20 +159,10 @@ class SeckillServiceMainChainTest {
         String body = USER_ID + ":" + GOODS_ID + ":" + data.getOrderNo() + ":" + (FIXED_NOW + TIMEOUT_MS);
 
         verify(goodsMapper, times(1)).deductStock(GOODS_ID);
-        // 订单消息：4 参重载，不设 TTL
+        // I3-A 之后主链路只发一条消息：延迟消息改由 OrderConsumer 落单成功后补发
         verify(rabbitTemplate, times(1)).convertAndSend(
                 eq(""), eq(RabbitMQConfig.SECKILL_ORDER_QUEUE), eq(body), any(CorrelationData.class));
-
-        // 延迟消息：5 参重载，TTL = expireAt - 固定时钟 = TIMEOUT_MS
-        ArgumentCaptor<MessagePostProcessor> ttlCaptor = ArgumentCaptor.forClass(MessagePostProcessor.class);
-        verify(rabbitTemplate, times(1)).convertAndSend(
-                eq(OrderTimeoutMQConfig.SECKILL_DELAY_EXCHANGE),
-                eq(OrderTimeoutMQConfig.SECKILL_ORDER_DELAY_ROUTING_KEY),
-                eq(body), ttlCaptor.capture(), any(CorrelationData.class));
-
-        Message delayMessage = MessageBuilder.withBody(body.getBytes()).build();
-        ttlCaptor.getValue().postProcessMessage(delayMessage);
-        assertEquals(String.valueOf(TIMEOUT_MS), delayMessage.getMessageProperties().getExpiration());
+        verifyNoMoreInteractions(rabbitTemplate);
 
         verify(stockCompensationService, never()).rollbackSeckill(any(), any(), any());
     }

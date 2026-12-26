@@ -63,7 +63,11 @@ CREATE TABLE IF NOT EXISTS seckill_order (
     -- (goods_id,status) 覆盖 countOccupied 和 countAllUsers，其最左前缀也覆盖纯 goods_id 查询；
     -- (goods_id,create_time) 覆盖 countRecent 的 5 分钟窗口范围扫描。
     KEY idx_goods_status (goods_id, status),
-    KEY idx_goods_create_time (goods_id, create_time)
+    KEY idx_goods_create_time (goods_id, create_time),
+    -- 超时兜底扫描（OrderTimeoutSweepTask，每 5 分钟）：
+    -- WHERE status=0 AND expire_time < NOW() ORDER BY expire_time LIMIT 100
+    -- status 等值 + expire_time 范围 + 排序全走索引，不需要 filesort。
+    KEY idx_status_expire (status, expire_time)
 ) ENGINE = InnoDB COMMENT = '秒杀订单表';
 
 -- ============================================================

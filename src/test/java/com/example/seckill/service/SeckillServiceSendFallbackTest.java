@@ -4,7 +4,7 @@ import com.example.seckill.entity.MqFailLog;
 import com.example.seckill.mapper.MqFailLogMapper;
 import com.example.seckill.mapper.SeckillGoodsMapper;
 import com.example.seckill.mapper.SeckillOrderMapper;
-import com.example.seckill.config.RabbitMQConfig;
+import com.example.seckill.config.mq.RabbitMQConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;

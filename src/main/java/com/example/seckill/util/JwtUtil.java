@@ -25,7 +25,7 @@ public class JwtUtil {
     void validateSecret() {
         if (secret == null || secret.getBytes(StandardCharsets.UTF_8).length < 32) {
             throw new IllegalStateException(
-                    "jwt.secret 未配置或长度不足 32 字节（HS256 最低要求），请检查 .env 中的 JWT_SECRET");
+                    "jwt.secret 未配置或长度不足 32 字节（32 字节是能签名的最小长度；算法由密钥长度自动选：≥32 HS256、≥48 HS384、≥64 HS512），请检查 .env 中的 JWT_SECRET");
         }
     }
 
