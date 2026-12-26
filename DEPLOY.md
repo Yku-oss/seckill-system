@@ -166,7 +166,7 @@ docker compose -f docker-compose.prod.yml down -v
 
 ---
 
-## 7. 关键配置说明（面试会问）
+## 7. 关键配置说明
 
 **为什么 MySQL/Redis/RabbitMQ 不映射端口？**
 它们只在 compose 自定义网络内互通，用「服务名」互相访问（`mysql:3306`）。映射到宿主机等于把它们暴露在公网，是不必要的攻击面。

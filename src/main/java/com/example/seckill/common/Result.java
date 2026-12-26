@@ -3,7 +3,7 @@ package com.example.seckill.common;
 import lombok.Data;
 
 /**
- * 统一返回格式（面试 Q5：全局异常处理器的输出载体）
+ * 统一返回格式
  * { code, message, data }
  */
 @Data

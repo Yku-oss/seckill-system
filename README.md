@@ -1,30 +1,28 @@
 # Flash Sale · 高并发秒杀系统
 
-> 一个从零手写的**高并发电商秒杀系统**，聚焦「防超卖、削峰限流、消息可靠性」三大核心难点。
+> 一个从零手写的高并发电商秒杀系统，主要处理三件事：防超卖、削峰限流、消息不丢。
 > Spring Boot 3.4 + Java 21 + Redis 7 + RabbitMQ 3 + MySQL 8 + Vue 3 + Docker Compose + nginx + JWT
 > 仓库：https://github.com/Yku-oss/seckill-system ｜ 已部署云服务器（2 核 2G，全栈 Compose + nginx 反代）
 
 ---
 
-## 📖 项目简介
+## 项目简介
 
-秒杀场景的本质是：**瞬时高并发流量**冲击一个**库存有限的商品**。
-
-如果不做任何处理，会出现三类经典问题：
+秒杀的核心问题是瞬时高并发流量同时落到一个库存有限的商品上。如果不做处理，通常会碰到三类问题：
 
 | 问题 | 后果 |
 |---|---|
-| **超卖** | 库存 100 件，卖出 120 单 → 商家亏钱 |
-| **系统被打爆** | 数据库连接耗尽、服务雪崩 |
-| **订单丢失** | 用户付款了但系统没订单 → 客诉 |
+| 超卖 | 库存 100 件，卖出 120 单，商家亏钱 |
+| 系统被打爆 | 数据库连接耗尽，服务雪崩 |
+| 订单丢失 | 用户付了钱，系统里却没有订单 |
 
-本项目逐层解决这三个问题，实现 **11 项业务能力 + JWT 登录鉴权（共 12 项）**，并在本地做过多轮**并发压测验证**。
+下面这些功能就是围绕这三个问题展开的，共 11 项业务能力，加上 JWT 登录鉴权一共 12 项，本地做过几轮并发压测。
 
-> 📌 功能数量的唯一口径以本文「核心功能」章节为准。`docs/全流程导图.md` 是逐行拆解，`AGENTS.md` 是协作与环境约定。
+功能数量的口径以本文「核心功能」章节为准。`docs/全流程导图.md` 是一次请求的逐行拆解，`AGENTS.md` 记录了协作约定和环境约束。
 
 ---
 
-## 🏗️ 整体架构
+## 整体架构
 
 ```mermaid
 flowchart TB
@@ -51,18 +49,17 @@ flowchart TB
     FL -.60s 定时重投.-> MQ
 ```
 
-> 📐 **一次完整请求的逐行拆解**（含限流、异步落单、超时取消、失败补偿、库存对账）见 [`docs/全流程导图.md`](docs/全流程导图.md)
+> 一次完整请求的逐行拆解（限流、异步落单、超时取消、失败补偿、库存对账）见 [`docs/全流程导图.md`](docs/全流程导图.md)
 
 ---
 
-## ✨ 核心功能（12 项）
+## 核心功能（12 项）
 
-### 1. 防超卖 —— 双层防线
+### 1. 防超卖：两层防线
 
-**问题**：`SELECT stock → 判断 >0 → UPDATE stock-1` 是典型的 **check-then-act**。
-两个并发请求都读到 `stock=1`，都通过判断，都执行 UPDATE → **库存变成 -1**。
+**问题**：`SELECT stock → 判断 >0 → UPDATE stock-1` 是典型的 check-then-act。两个并发请求都读到 `stock=1`，都通过判断，最后都执行 UPDATE，库存就变成了 -1。
 
-**解决**：
+**做法**：
 
 ```java
 // 第一层：Redis + Lua 原子闸门（五步一个脚本，Redis 单线程保证原子）
@@ -87,9 +84,8 @@ private static final String STOCK_LUA_ACK =
     "return 1";
 ```
 
-> 早期版本只有「扣库存」一个动作，同一用户并发请求会重复扣减，产生**无主扣减**。
-> 现在是**五步**：查时间窗 → 查标记 → 查库存 → 扣减 → 写标记并补 TTL，全在一个 Lua 里原子完成。
-> TTL 只在 `-1`（永久 key）时设一次，锚定「第一个抢到的人 → 活动结束 + 1 天」，给支付/取消留缓冲。
+> 早期版本的 Lua 只扣库存，同一用户的并发请求会重复扣减。现在是五步：查时间窗 → 查标记 → 查库存 → 扣减 → 写标记并补 TTL，都在同一个 Lua 里原子完成。
+> TTL 只在 key 没有过期时间（返回 -1）时设一次，锚定到活动结束加 1 天，给支付和取消留缓冲。
 
 ```java
 // 第二层：MySQL 条件更新兜底（行锁保证原子）
@@ -98,10 +94,9 @@ private static final String STOCK_LUA_ACK =
 int deductStock(@Param("id") Long id);
 ```
 
-> **为什么"一条 UPDATE"能防超卖？**
-> MySQL 会对该行加**写锁**。并发的第二条 UPDATE 会**阻塞等待**，
-> 等第一条提交后再执行 —— 此时 `stock` 已为 0，`WHERE` 不匹配，返回 0 行。
-> 这叫**悲观锁 / 原子条件更新**（不是乐观锁，乐观锁需要 `version = #{version}` 判断）。
+> 为什么一条 UPDATE 就能防超卖？
+> MySQL 会给这行加写锁，并发的第二条 UPDATE 先阻塞，等第一条提交后它看到的 `stock` 已经是 0，`WHERE` 不匹配，返回 0 行。
+> 这属于条件更新（悲观锁思路），不是乐观锁。乐观锁要靠 `version = #{version}` 来判断。
 
 ---
 
@@ -114,8 +109,8 @@ int deductStock(@Param("id") Long id);
 | 数据库 | `UNIQUE KEY uk_user_goods (user_id, goods_id)` | **并发下的最终兜底** |
 | 消费者层 | `OrderConsumer` 捕获 `DuplicateKeyException` 分流 | 撞 `uk_order_no` 当幂等成功；撞 `uk_user_goods` 做 DB+Redis 双回补 |
 
-> **关键设计决策**：用户主动取消订单后，**库存会释放，但一人一单标记不释放**（防黄牛取消重抢）。
-> 只有系统自身失败走 `rollbackSeckill` 时才删标记 + 回补库存。对账 D 等式把 `status=2` 计入人数，口径是「抢了就是抢了」。
+> 用户主动取消订单后，库存会释放，一人一单标记不释放，防的是黄牛取消后重抢。
+> 只有系统自身失败走 `rollbackSeckill` 时才删标记并回补库存。对账 D 等式统计时也算上 `status=2` 的订单，口径就是抢过就算。
 
 ---
 
@@ -131,17 +126,16 @@ private static final String TOKEN_BUCKET_LUA =
     // ... 按经过时间补充令牌，够 1 个就放行
 ```
 
-Lua 保证「读令牌 → 判断 → 扣令牌」原子，避免并发下把令牌扣成负数。
+Lua 保证「读令牌 → 判断 → 扣令牌」是原子的，并发下不会把令牌扣成负数。
 
-> ⚠️ **限流值以配置为准，不要背本文档里的数字**：
-> `application.yml`（本机）`capacity=10000 / rate=100`，`application-cloud.yml`（线上）`capacity=100 / rate=20`。
-> 压测要打到库存那一层时，临时把这两个值调大并重启应用。
+> 限流值以配置为准：`application.yml`（本机）是 `capacity=10000 / rate=100`，`application-cloud.yml`（线上）是 `capacity=100 / rate=20`。
+> 压测要打到库存那一层时，临时把这两个值调大再重启应用。
 
 ---
 
 ### 4. MQ 异步削峰
 
-**下单时不再同步写数据库**，而是发一条消息，由消费者异步落单。
+下单接口不再同步写数据库，只发一条消息，订单由消费者异步落单。
 
 ```java
 rabbitTemplate.convertAndSend(
@@ -152,19 +146,19 @@ rabbitTemplate.convertAndSend(
                 "", RabbitMQConfig.SECKILL_ORDER_QUEUE));  // 消息身份证 + 完整面单
 ```
 
-> ⚠️ **踩坑记录**：加 `CorrelationData` 时必须用 **4 参版**（显式写交换机+routingKey），
-> 不能用 `convertAndSend(队列名, 消息)` 这种 2 参简化写法 —— 会**重载歧义**。
-> 用 `SeckillCorrelationData` 而不是裸 `CorrelationData`，是因为 confirm 回调只给 `ack/cause`，
-> **拿不到消息体**；把 `body/exchange/routingKey` 当时就贴在消息上，失败落库后才能原样重投。
+> 踩坑记录：带 `CorrelationData` 时必须用 4 参版 `convertAndSend`（显式写交换机 + routingKey），
+> 两参的 `convertAndSend(队列名, 消息)` 会有重载歧义。
+> 这里用 `SeckillCorrelationData` 而不是裸的 `CorrelationData`，是因为 confirm 回调只给 ack / cause，
+> 拿不到消息体；把 body、exchange、routingKey 在发送时就贴在对象上，失败落库之后才能原样重投。
 
-> ⚠️ **前端体验**：下单成功只返回 `orderNo`，订单此时**还在 MQ 里、尚未落库**。
-> 立刻跳「我的订单」可能看到空列表，所以文案写「订单处理中」而不是「订单已创建」。
+> 前端这边有个细节：接口返回成功时，订单还在 MQ 里没有落库。
+> 这时候直接跳「我的订单」可能看到空列表，所以文案写的是「订单处理中」，不是「订单已创建」。
 
-**效果**：接口响应从「等数据库写」变成「发个消息就返回」，RT 大幅下降。
+接口响应不再等数据库写入，发完消息就能返回，RT 降了不少。
 
 ---
 
-### 5. MQ 可靠性 —— 两回调 + 落库 + 重投
+### 5. MQ 可靠性：两个回调 + 失败落库 + 定时重投
 
 | 层 | 机制 | 防止 |
 |---|---|---|
@@ -174,7 +168,7 @@ rabbitTemplate.convertAndSend(
 | 定时重投 | `MqFailRetryTask` 每 60s 扫 `status=0`，最多 3 次 | 一次性失败无人问津；同时防毒消息无限重试 |
 | 消费者 → 业务 | 重试 3 次（指数退避）→ 死信队列 | 消费失败静默丢失 |
 
-**关键认知**：confirm/returns 失败的消息，**队列和 DLQ 里都没有**，只能自己落库重投 —— 这就是 `mq_fail_log` 存在的理由。两个回调覆盖不同失败位置，**不是二选一，必须同时配**。
+confirm 或 returns 失败的消息，队列和 DLQ 里都不会有，只能自己落库再重投，`mq_fail_log` 就是为这个建的。两个回调覆盖的失败位置不同，不是二选一，要一起配。
 
 ```java
 @Component
@@ -187,17 +181,17 @@ public class MqConfirmCallback implements RabbitTemplate.ConfirmCallback {
 }
 ```
 
-> ✅ **同步发送失败的兜底（B1 / K6）**：`convertAndSend` **同步抛异常**（建连超时 / broker 宕机）时，
-> confirm/returns 不会触发——这时靠 `sendWithFallback` 在**发送方自己落 `mq_fail_log`**（类型 `SEND_EXCEPTION`），
-> 由重投任务每 60s 补发。关键是**不往外抛异常、不回滚**：DB 库存正常提交、Redis 预减与标记保持不变，
-> 订单靠重投最终落库，三处数据一致。若此时再 `rollbackSeckill`（删标记+库存+1），重投的订单照样落库，反而多出一件（超卖）。
-> 唯一兜不住的双重故障：MQ 挂的同时 DB 也写不进——只能靠日志告警 + 对账发现。
+> 同步发送异常的情况：`convertAndSend` 同步抛异常（建连超时 / broker 宕机）时，
+> confirm 和 returns 都不会触发。这时由 `sendWithFallback` 在发送方自己往 `mq_fail_log` 写一条 `SEND_EXCEPTION`，
+> 重投任务每 60 秒补发。这里特意不往外抛异常、也不回滚：DB 库存正常提交，Redis 预减与标记保持不动，
+> 订单靠重投最终落库，三处数据一致。如果这时再调 `rollbackSeckill`（删标记 + 库存加一），重投的订单照样会落库，反而多出一件。
+> 唯一兜不住的是 MQ 和 DB 同时出问题，这种情况只能靠日志告警和对账发现。
 
 ---
 
 ### 6. 订单超时自动取消（延迟队列）
 
-**方案**：TTL + 死信队列（**没有引入额外插件**）
+用 TTL 加死信队列实现，没有引入额外插件。
 
 ```java
 @Bean
@@ -213,13 +207,13 @@ public Queue seckillOrderDelayQueue() {
 **流程**：
 
 ```
-下单 → 发延迟消息 → 延迟队列（无消费者，躺 30 分钟）
+下单 → 发延迟消息 → 延迟队列（无消费者，等 30 分钟）
   → 过期变死信 → seckill.dlx → 超时处理队列
-  → OrderTimeoutConsumer：查订单 → status=0 才取消 + DB/Redis 双回补
+  → OrderTimeoutConsumer：查订单 → status=0 才取消，并做 DB 和 Redis 双回补
 ```
 
-**为什么必须再查一次订单状态？**
-消息是 30 分钟前发的，这期间**用户可能已经付款了**！所以消费者先看当前状态：
+**为什么消费者还要再查一次订单状态？**
+消息是 30 分钟前发的，这段时间里用户可能已经付款了，所以消费者要先看当前状态：
 
 | 当前状态 | 动作 | 目标 |
 |---|---|---|
@@ -228,8 +222,6 @@ public Queue seckillOrderDelayQueue() {
 | `2` 已取消 | 支付、再取消 | 不变（条件更新返回 0） |
 
 支付和取消都带 `WHERE status=0`，靠 DB 行锁收敛并发，天然幂等。
-
-> ⚠️ 延迟消息一旦丢失（未落 `mq_fail_log` 的那类同步失败），没有任何定时任务扫「超时但未取消」的订单，这一单会永久停在待支付。
 
 ---
 
@@ -241,9 +233,9 @@ public Queue seckillOrderDelayQueue() {
 2. **一人一单标记重建**：遍历订单表，把 `userId → orderNo` 写回 `seckill:user:{goodsId}` Hash
 3. **时间窗**：`seckill:time` Hash 写 `{goodsId}:start` / `:end`（按 +08:00 转 Unix 秒）；已有标记补 TTL，活动结束超过缓冲期的 key 直接删
 
-**为什么需要？** 否则第一个请求来时 Redis 没这个 key，Lua 直接返回 `-1`。
+不预热的话，第一个请求打到 Redis 时 key 不存在，Lua 会直接返回 `-1`。
 
-> ⚠️ 当前实现是全表读订单、**只 put 不先删**：能补回丢失的标记，但清不掉已经失效的残留标记（对应待办 `[审查11]`）。
+> 当前的预热是全表读订单，只 put 不先删：能补回丢失的标记，但清不掉已经失效的残留标记。
 
 ---
 
@@ -255,33 +247,33 @@ public Queue seckillOrderDelayQueue() {
 - **主动取消**：先 `selectByOrderNo` 判归属，再条件取消，然后 **DB + Redis 双回补库存**。
 - **我的订单**：按 token 里的 userId 查询；`remainSeconds` 由 SQL 用 `NOW()` 与 `create_time` 同源算出，前端只负责每秒递减。
 
-> **一处时钟原则**：时间差一律让 MySQL 的 `NOW()` 和 `create_time` 同算，不把 JVM 的 `LocalDateTime.now()` 混进来 —— 两个时刻出自同一时钟，时区怎么配都不影响差值。
-> 前端拿到的 `LocalDateTime` 字符串不带时区，按浏览器本地时区解析，跨时区会有偏移（已知限制）。
+> 时间差一律交给 MySQL 的 `NOW()` 和表里的时间字段算，不把 JVM 的 `LocalDateTime.now()` 混进来，两个时刻出自同一个时钟，时区怎么配都不影响差值。
+> 前端拿到的 `LocalDateTime` 字符串不带时区，会按浏览器本地时区解析，跨时区会有偏移，这是已知限制。
 
 ---
 
-### 9. 重复购买回补（主打链路）
+### 9. 重复购买回补
 
-这是本项目**真实踩坑踩出来**的功能，不是教程模板。
+这个功能是实际踩坑踩出来的。
 
-同一用户重复抢同一商品时，`uk_user_goods` 唯一键会拦住第二次落单 —— 但此时 **Redis 和 DB 的库存都已经扣过一次**。如果不回补，就凭空少一件（少卖）。
+同一用户重复抢同一商品时，`uk_user_goods` 唯一键会拦住第二次落单，但这时 Redis 和 DB 的库存都已经扣过一次。不回补的话就凭空少一件。
 
-`OrderConsumer` 撞唯一键后分流：
+`OrderConsumer` 撞唯一键后会分流：
 
-- 撞 `uk_order_no` → 同一条消息重复投递，这单本来就没重复扣，**幂等跳过**
-- 撞 `uk_user_goods` → **按 orderNo 查库判断**（不靠异常文本），查不到就调可重入补偿单元做 **DB + Redis 双回补**
+- 撞 `uk_order_no`：同一条消息重复投递，这单本来就没重复扣，直接幂等跳过
+- 撞 `uk_user_goods`：按 orderNo 查库判断（不看异常文本），查不到就调可重入的补偿逻辑做 DB + Redis 双回补
 
-> 撞唯一键必须 `return` 不能 `throw`：唯一键冲突 = 订单已落过库 = 本次消费**成功**。`throw` 会把数据没错的消息灌进 DLQ。
+> 撞唯一键必须 `return`，不能 `throw`。唯一键冲突说明订单已经落过库，这次消费算成功；抛出去只会把数据没问题的一条消息送进 DLQ。
 
-> 🔒 **补偿是可重入单元**（`StockCompensationService`）：超时取消（I1）和重复购买（I6）共用 `seckill_compensation` 表按 orderNo 判完成——DB 侧用条件 `UPDATE ... WHERE db_done=0` 抢占（与加库同事务），Redis 侧用 Lua 把「INCR + 完成标记」做成原子。任一边失败重投都只补未完成的那边，不会漏补也不会重复补。这修掉了原 `setIfAbsent`「先占位后做事」的假成功、TTL 过期重复补两个问题。
+> 补偿逻辑在 `StockCompensationService`，超时取消和重复购买共用：按 orderNo 在 `seckill_compensation` 表里记完成状态。DB 侧用 `UPDATE ... WHERE db_done=0` 条件抢占，和加库存放在同一个事务里；Redis 侧用 Lua 把 INCR 和完成标记做成原子。哪边失败，重投时都只补没完成的那边，不会漏补也不会重复补。早先用 `setIfAbsent` 先占位后做事，存在假成功和 TTL 过期后重复补的问题，现在已经换掉。
 >
-> 判断重复类型也从 `e.getMessage().contains("uk_user_goods")` 改为**按 orderNo 查库**：异常文本一变（索引改名/换驱动/消息截断）就会误判，查库只看数据事实。
+> 判断重复类型也从 `e.getMessage().contains("uk_user_goods")` 改成按 orderNo 查库。异常文案会变（索引改名、换驱动、消息被截断），查库看的是数据本身。
 
 ---
 
-### 10. 库存对账 —— 四等式
+### 10. 库存对账：四个等式
 
-定时任务每 60 秒自查 DB 与 Redis 的库存是否一致。**只读报警，不自动修复。**
+定时任务每 60 秒检查一次 DB 和 Redis 的库存是否一致，只告警，不自动修复。
 
 | 校验 | 等式 | 能发现什么 |
 |---|---|---|
@@ -290,23 +282,24 @@ public Queue seckillOrderDelayQueue() {
 | C（两边一致） | `redis_stock == stock` | 双写不同步：一边扣了另一边没扣 |
 | D（名单一致） | `HLEN(seckill:user:{id}) == COUNT(DISTINCT user_id)` | 标记残留（少卖）/ 标记丢失（防线失效） |
 
-> **A 的右端为什么是 `initial_stock` 而不是当前库存？**
-> 因为它是一条**固定基准**。库存只会越扣越少，事后无法反推期初值；用动态值，两边一起错的时候反而测不出来。
+> A 的右端为什么用 `initial_stock` 而不是当前库存？
+> 因为它是固定基准。库存只会越扣越少，事后没法反推期初值；要用动态值的话，两边一起错的时候反而查不出来。
 
-**四个设计要点**：
+四个设计要点：
 
-1. **四条独立 `if`，不用 `else if`** —— 一次暴露全部问题，而不是改完一个才发现下一个
-2. **在途窗口跳过** —— Lua 已扣 Redis、订单还没落库的那几秒，A/B 各差 1、C 平属于正常，用 5 分钟窗口过滤
-3. **第一版只读** —— 判定逻辑没经过验证就自动修，等于自动破坏。演进路径：只读报警 → 连续 N 轮去抖 → 定向修复
-4. **D 等式含 `status=2`** —— 口径是「抢了就是抢了」，与「取消不释放标记」的业务决策一致
+1. 四条校验各写各的 `if`，不用 `else if`。一次把所有问题都暴露出来，省得改完一个才发现下一个。
+2. 在途窗口跳过。Lua 扣了 Redis、订单还没落库的那几秒，A 和 B 各差 1、C 是平的，属于正常中间态，用 5 分钟窗口滤掉。
+3. 第一版只读。判定逻辑没验证过就自动修，等于自动破坏。演进顺序是：只读报警 → 连续 N 轮去抖 → 定向修复。
+4. D 等式包含 `status=2`。口径是抢过就算，和取消不释放标记的设定一致。
 
-> ⚠️ 5 分钟窗口的副作用：热门商品秒杀期间每轮都被跳过；活动结束 1 天后标记 Hash 因 TTL 消失、订单表还在，D 每轮必报且无法恢复（对应待办 `[审查11]`）。
+> 已知限制：活动结束 1 天后，标记 Hash 会因为 TTL 消失，订单表还在，D 每轮都会报且无法恢复。
+> 另外对账在 MQ 积压时会降级成只跑 C 校验，连续 3 轮打 ERROR 日志，这部分逻辑在 `StockReconcileTask` 里。
 
 ---
 
 ### 11. JWT 登录鉴权
 
-**为什么用 JWT 而不是 Session**：多机部署不用共享状态；代价是无法主动踢人（讲稿里要主动说明）。
+用 JWT 而不是 Session，是因为多机部署时不用共享会话状态，代价是没办法主动踢人。
 
 | 环节 | 实现 |
 |---|---|
@@ -318,36 +311,35 @@ public Queue seckillOrderDelayQueue() {
 | 归属 | 所有按订单号的操作都校验归属；查别人的单和查伪造单号**返回完全相同的 404**，防订单号探测 |
 | 前端 | `user.js` 存 token；`api.js` 请求拦截器自动带头，401 清 token 跳登录页 |
 
-**已知限制（面试要主动讲）**：
+**已知限制**：
 
 - token 存 `localStorage`，受 XSS 影响，属于简化选择
 - JWT 签出去在过期前一直有效，踢人只能换密钥（全员失效）或加 Redis 黑名单（退回有状态）
 - 前端路由守卫不是安全边界，真正的门是后端拦截器
 - CORS 只允许本地开发源（5173/5500），线上前后端同源、不触发跨域
 
-> 📄 完整验收记录与部署过程见 [`docs/features/auth-jwt.md`](docs/features/auth-jwt.md)。
+完整验收记录与部署过程见 [`docs/features/auth-jwt.md`](docs/features/auth-jwt.md)。
 
 ---
 
-### 12. 分布式锁对照实验（教学 demo）
+### 12. 分布式锁对照实验
 
 两个 Lock Controller 提供 `bug` / `fix` / 手写 SETNX+uuid+Lua / Redisson 四种写法对照。
 
-> **面试说法**：主链路**没有用分布式锁** —— 是把临界区压成一条 Lua 原子指令，从根上不需要锁；
-> 但 SETNX+uuid+Lua 与 Redisson 都亲手写过对照实验，知道锁错在哪（误删别人的锁、过期时间难估）。
+主链路没有用分布式锁，临界区被压成了一条 Lua 原子指令，不需要锁。SETNX+uuid+Lua 和 Redisson 只是 demo 里的对照实现。
 
-> ✅ 这几个 demo 接口（锁 demo 等）类上都加了 `@Profile("!cloud")`：本地默认 profile 下可用，线上 cloud profile 下**不注册 Bean、请求直接 404**，不会被外部注册用户拿去发垃圾消息或占满 Tomcat 线程。`/bug` 有 5 秒 sleep、`/reset` 能删 key，只适合本地演示。
+> 这几个 demo 接口类上都加了 `@Profile("!cloud")`：本地默认 profile 下可用，线上 cloud profile 下不注册 Bean，请求直接 404。`/bug` 里有 5 秒 sleep，`/reset` 能删 key，只适合本地演示。
 
 ---
 
-## 🐛 关键 Bug 修复记录
+## 关键 Bug 修复记录
 
-### 取消/超时订单未回补 Redis → 少卖
+### 取消/超时订单未回补 Redis 导致少卖
 
-**现象**：商品 `stock=1`，用户抢到后未支付，30 分钟后自动取消。
-DB 库存回到 1，但 **Redis 库存仍是 0** → 后续所有请求在 Lua 就被拦下 → **商品再也卖不出去**。
+**现象**：商品 `stock=1`，用户抢到后没支付，30 分钟后自动取消。
+DB 库存回到 1，Redis 库存还是 0，后面的请求全在 Lua 那一步被拦下，商品再也卖不出去。
 
-**根因**：只回补了 DB，漏了 Redis。
+**根因**：取消时只回补了 DB，漏了 Redis。
 
 **修复**：新增 `ADD_STOCK_LUA`，在取消路径同步回补：
 
@@ -357,15 +349,14 @@ private static final String ADD_STOCK_LUA =
     "return redis.call('INCR', KEYS[1])";
 ```
 
-> **为什么要 `EXISTS` 判断？**
-> 如果 key 已过期或从未预热，无脑 `INCR` 会**凭空造出库存**。
-> 判断存在才回补，保证只修补真实预减过的商品。
+> 为什么要加 `EXISTS` 判断？
+> 如果 key 已经过期或者从来没预热过，直接 INCR 会凭空造出库存。只有 key 存在才回补，保证修的是真实预减过的商品。
 
 ---
 
-## 📡 接口清单
+## 接口清单
 
-**除标注「免登录」的接口（注册 / 登录 / 商品列表 / 商品详情）外，其余全部需要请求头 `Authorization: Bearer <token>`。**
+标了「免登录」的接口（注册 / 登录 / 商品列表 / 商品详情）之外，其余都要带请求头 `Authorization: Bearer <token>`。
 
 | 接口 | 方法 | 参数 | 鉴权 | 说明 |
 |---|---|---|---|---|
@@ -373,17 +364,17 @@ private static final String ADD_STOCK_LUA =
 | `/api/user/login` | POST | `username`, `password` | 免登录 | 返回 token |
 | `/api/seckill/goods` | GET | — | 免登录 | 商品列表 |
 | `/api/seckill/goods/{id}` | GET | `id`（路径） | 免登录 | 商品详情 |
-| `/api/seckill/redis` | POST | `goodsId` | 需要 | **秒杀唯一入口**（限流 + Lua 闸门 + DB 扣减 + 双 MQ） |
+| `/api/seckill/redis` | POST | `goodsId` | 需要 | 秒杀唯一入口（限流 + Lua 闸门 + DB 扣减 + 发订单消息） |
 | `/api/seckill/orders` | GET | `status`（可选：0/1/2/3）、`page`（默认1）、`pageSize`（默认20，限幅1~50） | 需要 | 我的订单，按下单时间倒序、可筛选状态 + 分页（userId 来自 token） |
 | `/api/seckill/order` | GET | `orderNo` | 需要 | 按单号查，校验归属 |
 | `/api/seckill/pay` | POST | `orderNo` | 需要 | 支付（status 0→1） |
 | `/api/seckill/cancel` | POST | `orderNo` | 需要 | 主动取消 + 双写回补 |
-| `/api/lock/*` | GET | — | 需要 | 分布式锁 demo（bug/fix/reset）——**仅非 cloud profile 存在** |
-| `/api/mylock/*` | GET | — | 需要 | 手写锁 / Redisson demo——**仅非 cloud profile 存在** |
+| `/api/lock/*` | GET | — | 需要 | 分布式锁 demo（bug/fix/reset），仅非 cloud profile 存在 |
+| `/api/mylock/*` | GET | — | 需要 | 手写锁 / Redisson demo，仅非 cloud profile 存在 |
 
-可直接用仓库里的 [`api.http`](api.http) 在 IDEA 里点（内含登录取 token 的步骤）。
+也可以直接用仓库里的 [`api.http`](api.http) 在 IDEA 里点（里面有登录取 token 的步骤）。
 
-**HTTP 状态码**：业务码已映射成真实 HTTP 状态（`ResultStatusAdvice` 统一处理）——200 成功 / 400 业务校验失败 / 401 未登录 / 404 订单或商品不存在 / 429 限流 / 500 系统异常。body 里仍是 `{code, message, data}`，前端按 HTTP 状态走 catch 分支读 `message`。
+**HTTP 状态码**：`ResultStatusAdvice` 把业务码映射成了真实的 HTTP 状态：200 成功 / 400 业务校验失败 / 401 未登录 / 404 订单或商品不存在 / 429 限流 / 500 系统异常。响应体还是 `{code, message, data}`，前端按 HTTP 状态走 catch 分支读 `message`。
 
 **订单状态机**：
 
@@ -395,7 +386,7 @@ private static final String ADD_STOCK_LUA =
 
 ---
 
-## 🚀 快速开始
+## 快速开始
 
 ### 前置要求
 
@@ -420,7 +411,7 @@ mvn clean package
 mvn spring-boot:run
 ```
 
-**调用顺序**（不能再直接传 userId）：
+**调用顺序**（userId 从 token 里取，不再通过参数传）：
 
 ```bash
 # 1) 注册并登录，拿到 token
@@ -446,19 +437,18 @@ mvn clean package                      # 必须先打包：Dockerfile 是 COPY t
 docker compose -f docker-compose.prod.yml up -d --build
 ```
 
-> 用 `docker-compose.yml` 只起中间件 + 单独 `docker run` 的旧写法**跑不通**：Dockerfile 默认 `SPRING_PROFILES_ACTIVE=cloud`，cloud profile 连的是 compose 服务名（`mysql` / `redis` / `rabbitmq`），单独 run 的容器不在该网络里。本机要跑全栈就用 prod 编排。
+> 用 `docker-compose.yml` 只起中间件、再单独 `docker run` 的旧写法跑不通：Dockerfile 默认 `SPRING_PROFILES_ACTIVE=cloud`，cloud profile 连的是 compose 服务名（`mysql` / `redis` / `rabbitmq`），单独 run 的容器不在这个网络里。本机要跑全栈就用 prod 编排。
 
 ### 上云部署（单机全栈）
 
-生产编排见 `docker-compose.prod.yml`（app + nginx + mysql + redis + rabbitmq，中间件不映射宿主机端口，公网只暴露 80），
-完整步骤、防火墙配置、镜像加速、排错表见 **[DEPLOY.md](DEPLOY.md)**。
+生产编排见 `docker-compose.prod.yml`（app + nginx + mysql + redis + rabbitmq，中间件不映射宿主机端口，公网只暴露 80），完整步骤、防火墙配置、镜像加速和排错表在 [DEPLOY.md](DEPLOY.md)。
 
-> 线上新增的 `sql/*.sql` 不会自动执行 —— `docker-entrypoint-initdb.d` 只在**首次建卷**时跑。
-> 后来加的表（如 `seckill_user`）要手动 `docker exec -i ... mysql ... < file.sql`。
+> 线上新增的 `sql/*.sql` 不会自动执行，`docker-entrypoint-initdb.d` 只在首次建卷时跑。
+> 后来加的表（比如 `seckill_user`）要手动 `docker exec -i ... mysql ... < file.sql`。
 
 ---
 
-## 📁 项目结构
+## 项目结构
 
 ```
 seckill/
@@ -499,9 +489,9 @@ seckill/
 
 ---
 
-## 🗄️ 数据库设计
+## 数据库设计
 
-**唯一事实来源是 [`sql/init.sql`](sql/init.sql) 与 [`sql/seckilluser.sql`](sql/seckilluser.sql)**，下面只是速览。
+建表语句以 [`sql/init.sql`](sql/init.sql) 和 [`sql/seckilluser.sql`](sql/seckilluser.sql) 为准，下面是速览。
 
 ```sql
 -- 1. 商品：initial_stock 是固定基准，库存只会越扣越少，事后无法反推期初值
@@ -575,14 +565,14 @@ CREATE TABLE seckill_compensation (
 );
 ```
 
-> ℹ️ `mq_fail_log` 只在 `init.sql` 定义一次（旧的 `create_mq_fail_log.sql` 因带 `DROP TABLE` 且无 `USE seckill` 已删除，避免 initdb 目录下重复建表）。
-> 已部署的老库要补新增的 `seckill_compensation` 表，执行 `migration/create_compensation.sql`（`CREATE TABLE IF NOT EXISTS`，可重复跑）。
-> 老库还要补订单表的 3 个查询索引，执行 `migration/add_order_indexes.sql`（重复执行会报 duplicate key name，说明已存在、忽略即可）。
-> 这两个补丁脚本放在 `migration/` 而不是 `sql/`：后者整个挂到 `docker-entrypoint-initdb.d`，会让补丁脚本在新库建表前就执行而报错。
+> `mq_fail_log` 只在 `init.sql` 里定义一次。旧的 `create_mq_fail_log.sql` 因为带 `DROP TABLE` 又没有 `USE seckill`，已经删掉了，避免 initdb 目录下重复建表。
+> 已经部署过的老库要补 `seckill_compensation` 表，执行 `migration/create_compensation.sql`（`CREATE TABLE IF NOT EXISTS`，可以重复跑）。
+> 还要补订单表的 3 个查询索引，执行 `migration/add_order_indexes.sql`（重复执行会报 duplicate key name，说明已经建好了，忽略即可）。
+> 这些补丁脚本放在 `migration/` 而不是 `sql/`，因为 `sql/` 整个挂在 `docker-entrypoint-initdb.d` 下，补丁脚本会在新库建表之前执行然后报错。
 
 ---
 
-## 📊 技术栈
+## 技术栈
 
 | 技术 | 版本 | 用途 |
 |---|---|---|
@@ -601,10 +591,10 @@ CREATE TABLE seckill_compensation (
 
 ---
 
-## 📝 并发测试
+## 并发测试
 
-> ✅ **压测脚本已适配 JWT**：所有请求带 `Authorization: Bearer <token>`，userId 由服务端从 token 解出，不再走请求参数。
-> 脚本会先批量注册/登录测试用户（`stress_00001`…）拿 token，按请求轮换以绕过「一人一单」、压到真实库存扣减链路。首次运行注册较慢，之后命中 `.stress_tokens.json` 缓存；token 有效期由后端控制，过期自动重登。
+> 压测脚本已经适配 JWT：所有请求带 `Authorization: Bearer <token>`，userId 由服务端从 token 解出，不再走请求参数。
+> 脚本会先批量注册 / 登录测试用户（`stress_00001`…）拿 token，按请求轮换以绕过一人一单、打到真实的库存扣减链路。首次运行注册比较慢，之后会命中 `.stress_tokens.json` 缓存；token 过期后自动重登。
 
 ```bash
 # 1) Python 脚本：内置 token 池，直接跑即可
@@ -619,9 +609,9 @@ wrk -t2 -c100 -d30s -s wrk_seckill.lua http://127.0.0.1/api/seckill/redis
 wrk -t2 -c100 -d10s -s wrk_stat.lua  http://127.0.0.1
 ```
 
-> token 池导出文件 `stress_tokens.txt` 与缓存 `.stress_tokens.json` 都不入库（含凭据，虽是本地测试用户）。
+> token 导出文件 `stress_tokens.txt` 和缓存 `.stress_tokens.json` 都不入库（里面是本地测试用户的凭据）。
 
-脚本会**自动重置环境 → 压测 → 校验 6 项指标 → 输出 PASS/FAIL**：
+脚本会自动重置环境、压测、校验 6 项指标，最后输出 PASS/FAIL：
 
 | 校验项 | 说明 |
 |---|---|
@@ -634,9 +624,9 @@ wrk -t2 -c100 -d10s -s wrk_stat.lua  http://127.0.0.1
 
 ### 实测结果（JWT 改造前）
 
-> 早期口径 508 QPS 是 Python 客户端上限，**已作废**。
-> 现行口径用 wrk 实测：健康并发 **142 QPS / 平均 210ms / 零超时**（2 核 2G、库存 5000、走完整下单链路）。
-> 瓶颈定位为同一行库存 `UPDATE` 的排他锁串行 → 占满 Tomcat 工作线程，**不是**令牌桶限速。
+> 最早记录的 508 QPS 是 Python 客户端本身的上限，已经作废。
+> 后来用 wrk 实测：健康并发 142 QPS，平均 210ms，零超时（2 核 2G 服务器、库存 5000、走完整下单链路）。
+> 瓶颈在同一行库存 `UPDATE` 的排他锁上，请求只能串行排队，占满了 Tomcat 工作线程，不是令牌桶限速导致的。
 
 **不限流模式：100 并发抢 50 件库存**
 
@@ -656,14 +646,14 @@ wrk -t2 -c100 -d10s -s wrk_stat.lua  http://127.0.0.1
 结论：🎉 PASS
 ```
 
-**结论**：100 个并发请求打入，**恰好 50 个成功、50 个"已售罄"**，库存精确归零，无超卖、无重复下单、无丢单。
+100 个并发请求打进来，50 个成功，50 个提示已售罄，库存归零，没有超卖、重复下单或丢单。
 
 ### 压测过程发现的一个坑
 
-脚本**必须等 MQ 消费者落单完成**再校验，否则会读到「成功 50 但订单只有 13」的**假不一致** —— 这是异步落单的固有延迟，不是 bug。脚本里已加轮询等待处理。
+脚本必须等 MQ 消费者落单完成之后再校验，否则会读到「成功 50 但订单只有 13」这种假不一致。这是异步落单本身的延迟，不是 bug，脚本里已经加了轮询等待。
 
 ---
 
-## 📄 License
+## License
 
 MIT

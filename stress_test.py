@@ -150,4 +150,4 @@ if __name__ == "__main__":
         stress_test(conc, total, tokens)
         time.sleep(2)
 
-    print("\n✅ 压测完成。把上面的 QPS / P95 / 成功率写进简历。")
+    print("\n✅ 压测完成。可以看一下上面的 QPS / P95 / 成功率。")

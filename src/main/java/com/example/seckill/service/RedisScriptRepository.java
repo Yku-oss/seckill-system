@@ -45,7 +45,7 @@ public class RedisScriptRepository {
      *   都判断"够用"，都减 1 → 变成 -1（和超卖一模一样的并发 bug）。
      *   Redis 执行 Lua 是【单线程原子】的，中途不会被打断，天然解决这个问题。
      *
-     * 【变量速查】（面试问"每个变量是什么"时直接背这段）
+     * 【变量速查】
      *   key       = KEYS[1]                → Redis Hash 的键名，如 "seckill:limit:all"
      *   capacity  = ARGV[1]                → 桶的最大容量（最多攒几个令牌），如 10
      *   rate      = ARGV[2]                → 每秒补几个令牌，如 5

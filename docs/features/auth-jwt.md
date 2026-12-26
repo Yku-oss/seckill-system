@@ -51,7 +51,7 @@
 ## 已知限制
 
 - **JWT 无法主动失效**：签出去在过期前一直有效。要踢人只能换 `JWT_SECRET`（全员失效）或加 Redis 黑名单（验签后再查一次，退回有状态）。
-- **token 存 localStorage**：简单但受 XSS 影响，属于简化选择，讲稿里要说明。
+- **token 存 localStorage**：简单但受 XSS 影响，属于简化选择。
 - **CORS 白名单写死在 `WebConfig.addCorsMappings`**：只放行本地开发的 5173 / 5500 四个源（原 `WebCorsConfig` 已并入 `WebConfig`）。线上前后端同源、不触发跨域，但换端口或另加域名要改代码。
 - **前端守卫不是安全边界**：改 localStorage 或用 curl 都能绕过，真正的门是后端 `LoginInterceptor`。
 

@@ -6,7 +6,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 /**
- * 全局异常处理器（面试 Q5 落地）
+ * 全局异常处理器
  * - 业务异常：给明确提示
  * - DuplicateKeyException：一人一单的唯一键兜底触发 → "每人限购一件"
  * - 兜底异常：返回"系统繁忙"，不泄露堆栈
